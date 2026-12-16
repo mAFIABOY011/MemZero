@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using MemZero.Models;
 using MemZero.Native;
 
 namespace MemZero.Services;
@@ -150,7 +151,7 @@ public class MemoryOptimizerService
         }
     }
 
-    public bool KillProcessSafely(int pid, string expectedProcessName, out string reason)
+    public bool KillProcessSafely(int pid, string expectedProcessName, out string reason, long expectedCreateTime = 0)
     {
         try
         {
@@ -164,6 +165,19 @@ public class MemoryOptimizerService
                 return false;
             }
 
+            if (expectedCreateTime > 0)
+            {
+                try
+                {
+                    if (proc.StartTime.ToFileTimeUtc() != expectedCreateTime)
+                    {
+                        reason = $"Blocked: PID {pid} CreateTime mismatch (PID reuse detected).";
+                        return false;
+                    }
+                }
+                catch { }
+            }
+
             if (IsProtectedProcess(liveName, pid, imagePath))
             {
                 reason = $"Blocked: Cannot kill protected Windows process {liveName} (PID {pid}).";
@@ -174,6 +188,29 @@ public class MemoryOptimizerService
             {
                 reason = $"Blocked: {liveName} is in your Exclusion List.";
                 return false;
+            }
+
+            var windows = new List<IntPtr>();
+            Win32Api.EnumWindows((hwnd, _) =>
+            {
+                if (Win32Api.IsWindowVisible(hwnd))
+                {
+                    Win32Api.GetWindowThreadProcessId(hwnd, out uint wPid);
+                    if (wPid == (uint)pid) windows.Add(hwnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (windows.Count > 0)
+            {
+                foreach (IntPtr hwnd in windows)
+                    _ = Win32Api.SendMessageTimeoutW(hwnd, Win32Api.WM_CLOSE, IntPtr.Zero, IntPtr.Zero, Win32Api.SMTO_ABORTIFHUNG, 2000, out _);
+
+                if (proc.WaitForExit(1500))
+                {
+                    reason = $"Gracefully closed {liveName} (PID {pid}) via WM_CLOSE.";
+                    return true;
+                }
             }
 
             proc.Kill(entireProcessTree: false);
@@ -454,5 +491,114 @@ public class MemoryOptimizerService
             return ok;
         }
         finally { Win32Api.CloseHandle(hProc); }
+    }
+
+    public bool SetProcessEfficiencyMode(int pid, string expectedProcessName, bool enable, out string reason)
+    {
+        if (IsProtectedProcess(expectedProcessName, pid))
+        {
+            reason = $"Blocked: {expectedProcessName} is protected by ImmutableWhitelist.";
+            return false;
+        }
+        IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_SET_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero)
+        {
+            reason = $"Failed to open {expectedProcessName} (PID {pid}) for EcoQoS.";
+            return false;
+        }
+        try
+        {
+            var state = new Win32Api.PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = 1,
+                ControlMask = enable ? 0x1u : 0x0u,
+                StateMask = enable ? 0x1u : 0x0u
+            };
+            bool ok = Win32Api.SetProcessInformation(hProc, 4, ref state, Marshal.SizeOf<Win32Api.PROCESS_POWER_THROTTLING_STATE>());
+            if (ok)
+                _ = Win32Api.SetPriorityClass(hProc, enable ? 0x00000040u : 0x00000020u);
+            reason = ok
+                ? $"{(enable ? "Enabled" : "Disabled")} Windows 11 Efficiency Mode (EcoQoS) for {expectedProcessName}."
+                : "SetProcessInformation(ProcessPowerThrottling) failed.";
+            return ok;
+        }
+        finally { Win32Api.CloseHandle(hProc); }
+    }
+
+    public MemoryCleanResult CleanMemoryRegions(MemoryCleanMask mask)
+    {
+        ulong beforeAvail = GetAvailablePhysicalBytes();
+        int succeeded = 0;
+        ulong pagesCombined = 0;
+
+        if (mask.HasFlag(MemoryCleanMask.SystemFileCache))
+        {
+            var sfci = new Win32Api.SYSTEM_FILECACHE_INFORMATION
+            {
+                MinimumWorkingSet = new IntPtr(-1),
+                MaximumWorkingSet = new IntPtr(-1)
+            };
+            if (Win32Api.NtSetSystemInformation(Win32Api.SystemFileCacheInformationEx, ref sfci, Marshal.SizeOf<Win32Api.SYSTEM_FILECACHE_INFORMATION>()) == 0)
+                succeeded++;
+        }
+
+        if (mask.HasFlag(MemoryCleanMask.WorkingSets) &&
+            ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryEmptyWorkingSets))
+            succeeded++;
+
+        if (mask.HasFlag(MemoryCleanMask.ModifiedPageList) &&
+            ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryFlushModifiedList))
+            succeeded++;
+
+        if (mask.HasFlag(MemoryCleanMask.FullStandbyList))
+        {
+            if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryPurgeStandbyList))
+                succeeded++;
+        }
+        else if (mask.HasFlag(MemoryCleanMask.StandbyPriority0))
+        {
+            if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryPurgeLowPriorityStandbyList))
+                succeeded++;
+        }
+
+        if (mask.HasFlag(MemoryCleanMask.RegistryCache))
+        {
+            if (Win32Api.NtSetSystemInformation(Win32Api.SystemRegistryReconciliationInformation, IntPtr.Zero, 0) == 0)
+                succeeded++;
+        }
+
+        if (mask.HasFlag(MemoryCleanMask.CombineMemoryPages))
+        {
+            var combine = new Win32Api.MEMORY_COMBINE_INFORMATION_EX { Flags = 0 };
+            if (Win32Api.NtSetSystemInformation(Win32Api.SystemCombinePhysicalMemoryInformation, ref combine, Marshal.SizeOf<Win32Api.MEMORY_COMBINE_INFORMATION_EX>()) == 0)
+            {
+                pagesCombined = (ulong)combine.PagesCombined;
+                succeeded++;
+            }
+        }
+
+        ulong afterAvail = GetAvailablePhysicalBytes();
+        long freed = afterAvail > beforeAvail ? (long)(afterAvail - beforeAvail) : 0;
+        return new MemoryCleanResult(freed, pagesCombined, succeeded);
+    }
+
+    public static bool ShouldTriggerIslcStandbyPurge(
+        in Win32Api.SYSTEM_MEMORY_LIST_INFORMATION memList,
+        long pageSizeBytes,
+        long minStandbyMb,
+        long maxFreeRamMb,
+        DateTime lastPurgeUtc,
+        TimeSpan cooldown)
+    {
+        if (DateTime.UtcNow - lastPurgeUtc < cooldown) return false;
+        ulong standbyPages = 0;
+        if (memList.PageCountByPriority != null)
+        {
+            foreach (var p in memList.PageCountByPriority)
+                standbyPages += (ulong)p;
+        }
+        long standbyMb = (long)(standbyPages * (ulong)pageSizeBytes / (1024UL * 1024UL));
+        long freeMb = (long)(((ulong)memList.FreePageCount + (ulong)memList.ZeroPageCount) * (ulong)pageSizeBytes / (1024UL * 1024UL));
+        return standbyMb >= minStandbyMb && freeMb < maxFreeRamMb;
     }
 }

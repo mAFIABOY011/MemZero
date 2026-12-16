@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Text.RegularExpressions;
 using MemZero.Models;
 using MemZero.Native;
 
@@ -11,6 +13,8 @@ public class JunkCleanerService
     public List<JunkCategoryItem> GetCategories()
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string localLow = Path.Combine(userProfile, "AppData", "LocalLow");
         string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         string safeUserTemp = Path.Combine(localAppData, "Temp");
 
@@ -47,15 +51,22 @@ public class JunkCleanerService
             new()
             {
                 Id = "shader_cache",
-                Name = "DirectX / NVIDIA / AMD Shader Caches",
-                Description = "Compiled GPU shader caches that regenerate automatically",
+                Name = "DirectX / NVIDIA / AMD / Intel / Vulkan Shader Caches (Opt-In)",
+                Description = "Advisory: Clears D3DSCache, NVIDIA, AMD, Intel & Vulkan shaders. Helps after driver glitches or low disk space, but triggers temporary shader recompilation on next launch.",
                 Paths = new List<string>
                 {
                     Path.Combine(localAppData, "D3DSCache"),
+                    Path.Combine(localAppData, "Microsoft", "DirectX Shader Cache"),
                     Path.Combine(localAppData, "NVIDIA", "DXCache"),
                     Path.Combine(localAppData, "NVIDIA", "GLCache"),
-                    Path.Combine(localAppData, "AMD", "DxCache")
-                }
+                    Path.Combine(localLow, "NVIDIA", "PerDriverVersion", "DXCache"),
+                    Path.Combine(localAppData, "AMD", "DXCache"),
+                    Path.Combine(localAppData, "AMD", "VkCache"),
+                    Path.Combine(localAppData, "Intel", "ShaderCache"),
+                    Path.Combine(localLow, "Intel", "ShaderCache"),
+                    Path.Combine(localAppData, "VulkanCache")
+                },
+                IsSelected = false
             },
             new()
             {
@@ -95,28 +106,106 @@ public class JunkCleanerService
         };
     }
 
-    private static List<string> BuildBrowserCacheOnlyPaths(string localAppData)
+    public static List<string> BuildBrowserCacheOnlyPaths(string localAppData)
     {
-        var paths = new List<string>
+        var paths = new List<string>();
+        string[] chromiumRoots =
         {
-            Path.Combine(localAppData, "Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"),
-            Path.Combine(localAppData, "Google", "Chrome", "User Data", "Default", "Code Cache"),
-            Path.Combine(localAppData, "Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"),
-            Path.Combine(localAppData, "Microsoft", "Edge", "User Data", "Default", "Code Cache"),
-            Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Cache", "Cache_Data"),
-            Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Code Cache")
+            Path.Combine(localAppData, "Google", "Chrome", "User Data"),
+            Path.Combine(localAppData, "Microsoft", "Edge", "User Data"),
+            Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data")
         };
+
+        foreach (string userData in chromiumRoots)
+        {
+            if (!Directory.Exists(userData)) continue;
+            try
+            {
+                foreach (string profDir in Directory.EnumerateDirectories(userData))
+                {
+                    string profName = Path.GetFileName(profDir);
+                    if (!string.Equals(profName, "Default", StringComparison.OrdinalIgnoreCase) &&
+                        !profName.StartsWith("Profile ", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    paths.Add(Path.Combine(profDir, "Cache", "Cache_Data"));
+                    paths.Add(Path.Combine(profDir, "Code Cache"));
+                    paths.Add(Path.Combine(profDir, "GPUCache"));
+                }
+            }
+            catch { }
+        }
+
         try
         {
             string ffProfiles = Path.Combine(localAppData, "Mozilla", "Firefox", "Profiles");
             if (Directory.Exists(ffProfiles))
             {
                 foreach (var prof in Directory.EnumerateDirectories(ffProfiles))
-                    paths.Add(Path.Combine(prof, "cache2", "entries"));
+                    paths.Add(Path.Combine(prof, "cache2"));
             }
         }
         catch { }
         return paths;
+    }
+
+    public static string BuildWinSxSDismArgs(bool resetBase = false)
+        => resetBase
+            ? "/Online /Cleanup-Image /StartComponentCleanup /ResetBase"
+            : "/Online /Cleanup-Image /StartComponentCleanup";
+
+    public async Task<(int ExitCode, string Summary)> RunWinSxSCleanupAsync(
+        bool resetBase,
+        IProgress<(int Percent, string Line)>? progress,
+        CancellationToken ct)
+    {
+        string dismPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Dism.exe");
+        if (!File.Exists(dismPath))
+            return (-1, "Dism.exe not found in System32.");
+
+        string args = BuildWinSxSDismArgs(resetBase);
+        var psi = new ProcessStartInfo
+        {
+            FileName = dismPath,
+            Arguments = args,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+            return (-1, "Failed to launch Dism.exe.");
+
+        using var reg = ct.Register(() =>
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        });
+
+        var pctRegex = new Regex(@"\b(\d{1,3}(?:\.\d+)?)\s*%", RegexOptions.Compiled);
+        string lastLine = string.Empty;
+
+        while (!proc.StandardOutput.EndOfStream)
+        {
+            ct.ThrowIfCancellationRequested();
+            string? line = await proc.StandardOutput.ReadLineAsync(ct);
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            lastLine = line.Trim();
+            var m = pctRegex.Match(lastLine);
+            int pct = m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out double d)
+                ? Math.Clamp((int)Math.Round(d), 0, 100)
+                : -1;
+            progress?.Report((pct, lastLine));
+        }
+
+        string err = await proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+
+        if (proc.ExitCode == 0)
+            return (0, $"DISM {args} completed successfully.");
+        string msg = string.IsNullOrWhiteSpace(err) ? lastLine : err.Trim();
+        return (proc.ExitCode, $"DISM exited {proc.ExitCode}: {msg}");
     }
 
     public List<(string FilePath, long SizeBytes)> PreviewFiles(IEnumerable<JunkCategoryItem> categories, int maxFiles = 200)
@@ -191,6 +280,8 @@ public class JunkCleanerService
         return results;
     }
 
+    public List<string> LastLockedDetails { get; } = new();
+
     public (long FreedBytes, int FilesRemoved, int SkippedLocked, List<JunkCategoryResult> Updates) CleanSelected(
         IEnumerable<JunkCategoryItem> categories,
         CancellationToken ct)
@@ -199,6 +290,8 @@ public class JunkCleanerService
         int filesRemoved = 0;
         int skipped = 0;
         var updates = new List<JunkCategoryResult>();
+        LastLockedDetails.Clear();
+        var lockSvc = new FileLockService();
 
         foreach (var cat in categories.Where(c => c.IsSelected))
         {
@@ -248,6 +341,18 @@ public class JunkCleanerService
                         catch
                         {
                             skipped++;
+                            if (LastLockedDetails.Count < 10)
+                            {
+                                try
+                                {
+                                    var lockers = lockSvc.FindLockingProcesses(file.FullName);
+                                    string who = lockers.Count > 0
+                                        ? string.Join(", ", lockers.Select(l => l.AppName).Distinct())
+                                        : "in-use handle";
+                                    LastLockedDetails.Add($"{file.Name} (locked by {who})");
+                                }
+                                catch { }
+                            }
                         }
                     }
 

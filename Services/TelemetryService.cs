@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using MemZero.Models;
@@ -13,7 +14,6 @@ public class TelemetryService : IDisposable
     {
         public TimeSpan LastCpuTime;
         public ulong LastDiskBytes;
-        public ulong LastOtherIoBytes;
         public DateTime LastTimestamp;
         public DateTime LastRamSampleTime;
         public readonly Queue<(DateTime Time, double RamMb)> RamHistory = new();
@@ -27,6 +27,11 @@ public class TelemetryService : IDisposable
     private IntPtr _pdhProcDedicatedVram;
     private IntPtr _pdhProcSharedVram;
     private IntPtr _pdhAdapterDedicatedVram;
+    private IntPtr _processBuffer = Marshal.AllocHGlobal(512 * 1024);
+    private int _processBufferSize = 512 * 1024;
+    private List<GpuAdapterSnapshot>? _cachedDxgiAdapters;
+    public Win32Api.SYSTEM_MEMORY_LIST_INFORMATION LatestMemoryListInfo { get; private set; }
+    public long PageSizeBytes { get; private set; } = 4096;
     private long _lastIdleTime;
     private long _lastKernelTime;
     private long _lastUserTime;
@@ -91,7 +96,9 @@ public class TelemetryService : IDisposable
                 sys.UsedRamGb = Math.Round(totalGb - availGb, 2);
                 sys.RamPercent = memStatus.dwMemoryLoad;
 
-                PopulateRamBreakdown(sys, totalGb, availGb);
+                PopulateRamBreakdown(sys, totalGb, availGb, out var memList, out long pageSize);
+                LatestMemoryListInfo = memList;
+                PageSizeBytes = pageSize;
             }
 
             if (Win32Api.GetSystemTimes(out long idle, out long kernel, out long user))
@@ -121,6 +128,15 @@ public class TelemetryService : IDisposable
                     out perPidGpu,
                     out perPidDedicatedVramMb,
                     out perPidSharedVramMb);
+
+                _cachedDxgiAdapters ??= DxgiAdapterTelemetry.EnumerateHardwareGpus();
+                if (_cachedDxgiAdapters.Count > 0)
+                {
+                    var primary = _cachedDxgiAdapters[0];
+                    sys.GpuAdapterName = primary.Name;
+                    sys.GpuHardwareDedicatedGb = Math.Round(primary.DedicatedTotalBytes / (1024.0 * 1024.0 * 1024.0), 2);
+                    sys.GpuWddmBudgetGb = Math.Round(primary.LocalBudgetBytes / (1024.0 * 1024.0 * 1024.0), 2);
+                }
             }
 
             sys.GpuPercent = totalGpuPct;
@@ -139,55 +155,41 @@ public class TelemetryService : IDisposable
             double totalDiskMbSec = 0;
             var activePids = new HashSet<int>();
 
-            foreach (var proc in Process.GetProcesses())
+            int spiStatus;
+            while ((spiStatus = Win32Api.NtQuerySystemInformation(Win32Api.SystemProcessInformation, _processBuffer, _processBufferSize, out int needed)) == Win32Api.STATUS_INFO_LENGTH_MISMATCH)
             {
-                try
-                {
-                    int pid = proc.Id;
-                    activePids.Add(pid);
-                    string name = proc.ProcessName;
+                int nextSize = Math.Max(_processBufferSize * 2, needed + 65536);
+                Marshal.FreeHGlobal(_processBuffer);
+                _processBuffer = Marshal.AllocHGlobal(nextSize);
+                _processBufferSize = nextSize;
+            }
 
-                    double ramMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
+            if (spiStatus == 0)
+            {
+                int offset = 0;
+                while (true)
+                {
+                    IntPtr entryPtr = IntPtr.Add(_processBuffer, offset);
+                    var spi = Marshal.PtrToStructure<Win32Api.SYSTEM_PROCESS_INFORMATION_X64>(entryPtr);
+
+                    int pid = spi.UniqueProcessId.ToInt32();
+                    activePids.Add(pid);
+
+                    string name = pid == 0
+                        ? "System Idle Process"
+                        : (spi.ImageNameLength > 0 && spi.ImageNameBuffer != IntPtr.Zero
+                            ? Marshal.PtrToStringUni(spi.ImageNameBuffer, spi.ImageNameLength / 2) ?? $"PID_{pid}"
+                            : (pid == 4 ? "System" : $"PID_{pid}"));
+
+                    double ramMb = Math.Round(spi.WorkingSetPrivateSize / (1024.0 * 1024.0), 1);
+                    if (ramMb <= 0)
+                        ramMb = Math.Round(spi.WorkingSetSize.ToUInt64() / (1024.0 * 1024.0), 1);
+
+                    TimeSpan currentCpu = TimeSpan.FromTicks(spi.UserTime + spi.KernelTime);
+                    ulong currentDiskIo = (ulong)Math.Max(0, spi.ReadTransferCount) + (ulong)Math.Max(0, spi.WriteTransferCount);
+
                     double cpuPct = 0;
                     double diskMbSec = 0;
-                    double netOtherKbSec = 0;
-                    string? imagePath = null;
-
-                    TimeSpan currentCpu = TimeSpan.Zero;
-                    try { currentCpu = proc.TotalProcessorTime; } catch { }
-
-                    ulong currentDiskIo = 0;
-                    ulong currentOtherIo = 0;
-
-                    IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-                    if (hProc != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            imagePath = MemoryOptimizerService.TryGetProcessImagePath(hProc);
-
-                            var memCounters = new Win32Api.PROCESS_MEMORY_COUNTERS_EX2
-                            {
-                                cb = (uint)Marshal.SizeOf<Win32Api.PROCESS_MEMORY_COUNTERS_EX2>()
-                            };
-                            if (Win32Api.GetProcessMemoryInfo(hProc, out memCounters, memCounters.cb) &&
-                                memCounters.PrivateWorkingSetSize != UIntPtr.Zero)
-                            {
-                                ramMb = Math.Round(memCounters.PrivateWorkingSetSize.ToUInt64() / (1024.0 * 1024.0), 1);
-                            }
-
-                            if (Win32Api.GetProcessIoCounters(hProc, out var io))
-                            {
-                                currentDiskIo = io.ReadTransferCount + io.WriteTransferCount;
-                                currentOtherIo = io.OtherTransferCount;
-                            }
-                        }
-                        finally
-                        {
-                            Win32Api.CloseHandle(hProc);
-                        }
-                    }
-
                     var sample = _samples.GetOrAdd(pid, _ => new ProcessSample());
                     if (sample.LastTimestamp != default)
                     {
@@ -197,14 +199,10 @@ public class TelemetryService : IDisposable
 
                         ulong diskDelta = currentDiskIo >= sample.LastDiskBytes ? currentDiskIo - sample.LastDiskBytes : 0;
                         diskMbSec = (diskDelta / (1024.0 * 1024.0)) / dt;
-
-                        ulong otherDelta = currentOtherIo >= sample.LastOtherIoBytes ? currentOtherIo - sample.LastOtherIoBytes : 0;
-                        netOtherKbSec = (otherDelta / 1024.0) / dt;
                     }
 
                     sample.LastCpuTime = currentCpu;
                     sample.LastDiskBytes = currentDiskIo;
-                    sample.LastOtherIoBytes = currentOtherIo;
                     sample.LastTimestamp = now;
 
                     if (sample.RamHistory.Count == 0 || (now - sample.LastRamSampleTime).TotalSeconds >= 30)
@@ -214,7 +212,7 @@ public class TelemetryService : IDisposable
                         while (sample.RamHistory.Count > 20) sample.RamHistory.Dequeue();
                     }
 
-                    bool isProtected = MemoryOptimizerService.IsProtectedProcess(name, pid, imagePath);
+                    bool isProtected = MemoryOptimizerService.IsProtectedProcess(name, pid);
                     bool isLeak = !isProtected && EvaluateLeakSlope(sample.RamHistory.ToList());
 
                     totalDiskMbSec += diskMbSec;
@@ -222,8 +220,10 @@ public class TelemetryService : IDisposable
                     procMetrics.Add(new ProcessMetric
                     {
                         Pid = pid,
+                        ParentPid = spi.InheritedFromUniqueProcessId.ToInt32(),
+                        CreateTime = spi.CreateTime,
+                        HandleCount = spi.HandleCount,
                         Name = name,
-                        ImagePath = imagePath,
                         RamMb = ramMb,
                         CpuPercent = Math.Round(cpuPct, 1),
                         GpuPercent = perPidGpu.TryGetValue(pid, out double gPct) ? Math.Round(Math.Clamp(gPct, 0, 100), 1) : 0,
@@ -231,16 +231,13 @@ public class TelemetryService : IDisposable
                         SharedVramMb = perPidSharedVramMb.TryGetValue(pid, out double sVram) ? Math.Round(sVram, 1) : 0,
                         TcpUdpCount = perPidTcpUdp.TryGetValue(pid, out int sockCount) ? sockCount : 0,
                         DiskIoMbPerSec = Math.Round(diskMbSec, 2),
-                        NetworkKbPerSec = Math.Round(netOtherKbSec, 1),
                         IsProtected = isProtected,
                         IsExcluded = _configService.IsExcluded(name),
                         IsLeakWarning = isLeak
                     });
-                }
-                catch { }
-                finally
-                {
-                    proc.Dispose();
+
+                    if (spi.NextEntryOffset == 0) break;
+                    offset += (int)spi.NextEntryOffset;
                 }
             }
 
@@ -429,16 +426,29 @@ public class TelemetryService : IDisposable
         return total;
     }
 
-    private static void PopulateRamBreakdown(SystemMetrics sys, double totalGb, double availGb)
+    private static void PopulateRamBreakdown(
+        SystemMetrics sys,
+        double totalGb,
+        double availGb,
+        out Win32Api.SYSTEM_MEMORY_LIST_INFORMATION outMemList,
+        out long pageSizeBytes)
     {
+        outMemList = default;
+        pageSizeBytes = 4096;
         double standbyGb = 0;
         double modifiedGb = 0;
         double freeOnlyGb = availGb;
+        double commitRatio = 0;
 
         try
         {
             var perf = new Win32Api.PERFORMANCE_INFORMATION { cb = (uint)Marshal.SizeOf<Win32Api.PERFORMANCE_INFORMATION>() };
-            double pageBytes = Win32Api.GetPerformanceInfo(out perf, perf.cb) ? (double)perf.PageSize : 4096.0;
+            if (Win32Api.GetPerformanceInfo(out perf, perf.cb))
+            {
+                pageSizeBytes = Math.Max(4096, (long)perf.PageSize);
+                if (perf.CommitLimit != UIntPtr.Zero)
+                    commitRatio = (double)perf.CommitTotal / (double)perf.CommitLimit;
+            }
 
             int listSize = Marshal.SizeOf<Win32Api.SYSTEM_MEMORY_LIST_INFORMATION>();
             IntPtr listPtr = Marshal.AllocHGlobal(listSize);
@@ -447,6 +457,7 @@ public class TelemetryService : IDisposable
                 if (Win32Api.NtQuerySystemInformation(Win32Api.SystemMemoryListInformation, listPtr, listSize, out _) == 0)
                 {
                     var memList = Marshal.PtrToStructure<Win32Api.SYSTEM_MEMORY_LIST_INFORMATION>(listPtr);
+                    outMemList = memList;
                     ulong standbyPages = 0;
                     if (memList.PageCountByPriority != null)
                     {
@@ -457,9 +468,9 @@ public class TelemetryService : IDisposable
                     ulong freePages = (ulong)memList.FreePageCount + (ulong)memList.ZeroPageCount;
 
                     const double gbDiv = 1024.0 * 1024.0 * 1024.0;
-                    standbyGb = (standbyPages * pageBytes) / gbDiv;
-                    modifiedGb = (modifiedPages * pageBytes) / gbDiv;
-                    freeOnlyGb = (freePages * pageBytes) / gbDiv;
+                    standbyGb = (standbyPages * (double)pageSizeBytes) / gbDiv;
+                    modifiedGb = (modifiedPages * (double)pageSizeBytes) / gbDiv;
+                    freeOnlyGb = (freePages * (double)pageSizeBytes) / gbDiv;
                 }
             }
             finally
@@ -474,6 +485,23 @@ public class TelemetryService : IDisposable
         sys.StandbyRamGb = Math.Round(standbyGb, 2);
         sys.ModifiedRamGb = Math.Round(modifiedGb, 2);
         sys.FreeRamGb = Math.Round(freeOnlyGb, 2);
+
+        double availRatio = totalGb > 0 ? availGb / totalGb : 1.0;
+        if (availRatio < 0.12 || commitRatio > 0.90 || modifiedGb > 2.0)
+        {
+            sys.MemoryPressure = "Critical";
+            sys.MemoryPressureColor = "#FF453A";
+        }
+        else if (availRatio < 0.28 || commitRatio > 0.72 || modifiedGb > 1.0)
+        {
+            sys.MemoryPressure = "Moderate";
+            sys.MemoryPressureColor = "#FF9F0A";
+        }
+        else
+        {
+            sys.MemoryPressure = "Healthy";
+            sys.MemoryPressureColor = "#30D158";
+        }
     }
 
     public static bool EvaluateLeakSlope(IReadOnlyList<(DateTime Time, double RamMb)> samples)
@@ -530,7 +558,7 @@ public class TelemetryService : IDisposable
         }
 
         if (!string.Equals(fullPath, "Protected / Unavailable", StringComparison.Ordinal))
-            sig = VerifyAuthenticode(fullPath);
+            sig = VerifyExecutableTrust(fullPath).ToString();
 
         var endpoints = ReadProcessEndpoints(pid);
         bool isProtected = MemoryOptimizerService.IsProtectedProcess(name, pid, fullPath == "Protected / Unavailable" ? null : fullPath);
@@ -549,7 +577,52 @@ public class TelemetryService : IDisposable
         };
     }
 
-    private static string VerifyAuthenticode(string filePath)
+    public static SignatureStatus VerifyExecutableTrust(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
+            return SignatureStatus.Missing;
+
+        uint embeddedHr = WinVerifyTrustEmbedded(fullPath);
+        if (embeddedHr == 0) return SignatureStatus.ValidEmbedded;
+        if (embeddedHr != 0x800B0100u) return SignatureStatus.InvalidOrUntrusted;
+
+        IntPtr hCatAdmin = IntPtr.Zero;
+        IntPtr hCatInfo = IntPtr.Zero;
+        try
+        {
+            if (!Win32Api.CryptCATAdminAcquireContext2(out hCatAdmin, IntPtr.Zero, "SHA256", IntPtr.Zero, 0))
+                return SignatureStatus.Unsigned;
+
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            uint hashLen = 0;
+            _ = Win32Api.CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref hashLen, null, 0);
+            if (hashLen == 0) return SignatureStatus.Unsigned;
+
+            byte[] hash = new byte[hashLen];
+            if (!Win32Api.CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref hashLen, hash, 0))
+                return SignatureStatus.Unsigned;
+
+            hCatInfo = Win32Api.CryptCATAdminEnumCatalogFromHash(hCatAdmin, hash, hashLen, 0, IntPtr.Zero);
+            if (hCatInfo == IntPtr.Zero) return SignatureStatus.Unsigned;
+
+            var catInfo = new Win32Api.CATALOG_INFO { cbStruct = (uint)Marshal.SizeOf<Win32Api.CATALOG_INFO>() };
+            if (!Win32Api.CryptCATCatalogInfoFromContext(hCatInfo, ref catInfo, 0))
+                return SignatureStatus.Unsigned;
+
+            string memberTag = Convert.ToHexString(hash);
+            return Win32Api.WinVerifyTrustCatalog(catInfo.wszCatalogFile, memberTag, fullPath, fs.SafeFileHandle.DangerousGetHandle()) == 0
+                ? SignatureStatus.ValidCatalog
+                : SignatureStatus.InvalidOrUntrusted;
+        }
+        catch { return SignatureStatus.Unsigned; }
+        finally
+        {
+            if (hCatInfo != IntPtr.Zero) Win32Api.CryptCATAdminReleaseCatalogContext(hCatAdmin, hCatInfo, 0);
+            if (hCatAdmin != IntPtr.Zero) Win32Api.CryptCATAdminReleaseContext(hCatAdmin, 0);
+        }
+    }
+
+    private static uint WinVerifyTrustEmbedded(string filePath)
     {
         try
         {
@@ -565,22 +638,22 @@ public class TelemetryService : IDisposable
                 var wvt = new Win32Api.WINTRUST_DATA
                 {
                     cbStruct = (uint)Marshal.SizeOf<Win32Api.WINTRUST_DATA>(),
-                    dwUIChoice = 2, // WTD_UI_NONE
-                    fdwRevocationChecks = 0, // WTD_REVOKE_NONE
-                    dwUnionChoice = 1, // WTD_CHOICE_FILE
+                    dwUIChoice = 2,
+                    fdwRevocationChecks = 0,
+                    dwUnionChoice = 1,
                     pFile = pFile,
-                    dwStateAction = 1, // WTD_STATEACTION_VERIFY
-                    dwProvFlags = 0x00000010 // WTD_SAFER_FLAG
+                    dwStateAction = 1,
+                    dwProvFlags = 0x00000010
                 };
                 var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-                int res = Win32Api.WinVerifyTrust(IntPtr.Zero, action, ref wvt);
-                wvt.dwStateAction = 2; // WTD_STATEACTION_CLOSE
+                uint res = unchecked((uint)Win32Api.WinVerifyTrust(IntPtr.Zero, action, ref wvt));
+                wvt.dwStateAction = 2;
                 Win32Api.WinVerifyTrust(IntPtr.Zero, action, ref wvt);
-                return res == 0 ? "Verified" : "Unsigned";
+                return res;
             }
             finally { Marshal.FreeHGlobal(pFile); }
         }
-        catch { return "Unsigned"; }
+        catch { return 0x800B0100u; }
     }
 
     private static List<string> ReadProcessEndpoints(int targetPid)
@@ -653,6 +726,11 @@ public class TelemetryService : IDisposable
             {
                 Win32Api.PdhCloseQuery(_pdhQuery);
                 _pdhQuery = IntPtr.Zero;
+            }
+            if (_processBuffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_processBuffer);
+                _processBuffer = IntPtr.Zero;
             }
         }
     }

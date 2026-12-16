@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>MemZero</AssemblyName>
     <RootNamespace>MemZero</RootNamespace>

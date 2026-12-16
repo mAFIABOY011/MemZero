@@ -90,8 +90,16 @@ public class JunkCategoryItem : ObservableObject
     public string FormattedSize => StorageNode.FormatBytes(ReclaimableBytes);
 }
 
-public sealed record DuplicateFileGroup(string Sha256, long SizeBytes, List<string> FilePaths)
+public sealed record DuplicateFileGroup(string Sha256, long SizeBytes, List<string> FilePaths, List<string>? ReferencePaths = null)
 {
     public string FormattedSize => StorageNode.FormatBytes(SizeBytes);
-    public string Summary => $"{FilePaths.Count} copies × {FormattedSize} ({FilePaths.FirstOrDefault()})";
+    public long WastedBytes => Math.Max(0, (long)(FilePaths.Count - 1) * SizeBytes);
+    public string FormattedWasted => StorageNode.FormatBytes(WastedBytes);
+    public string KeeperPath => ReferencePaths?.FirstOrDefault() ?? FilePaths.FirstOrDefault() ?? string.Empty;
+    public IReadOnlyList<string> RemovablePaths => FilePaths.Where(p =>
+        !string.Equals(p, KeeperPath, StringComparison.OrdinalIgnoreCase) &&
+        !(ReferencePaths?.Contains(p, StringComparer.OrdinalIgnoreCase) ?? false)).ToList();
+    public string Summary => ReferencePaths is { Count: > 0 }
+        ? $"{FilePaths.Count} copies × {FormattedSize} ({ReferencePaths.Count} Reference Protected · {KeeperPath})"
+        : $"{FilePaths.Count} copies × {FormattedSize} ({KeeperPath})";
 }

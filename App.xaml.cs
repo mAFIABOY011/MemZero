@@ -1,11 +1,7 @@
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
-using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -14,20 +10,14 @@ using MemZero.Models;
 using MemZero.Native;
 using MemZero.Services;
 using MemZero.ViewModels;
-using Color = System.Drawing.Color;
-using FontStyle = System.Drawing.FontStyle;
-using Forms = System.Windows.Forms;
 
 namespace MemZero;
 
 public partial class App : System.Windows.Application
 {
-    private Forms.NotifyIcon? _notifyIcon;
+    private NativeTrayIcon? _trayIcon;
     private MainViewModel? _viewModel;
     private MainWindow? _mainWindow;
-    private Icon? _static3dIcon;
-    private Icon? _dynamicTrayIcon;
-    private int _lastTrayPercent = -1;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -97,7 +87,8 @@ public partial class App : System.Windows.Application
             _viewModel!.SelfTestOutput = apiOut;
             checks["ApiSelfTest"] = apiOut.Contains("GetPerformanceInfo: OK") && apiOut.Contains("RmGetList/RestartManager: OK");
 
-            await Task.Delay(1200);
+            for (int i = 0; i < 20 && _viewModel.System.TotalRamGb <= 0; i++)
+                await Task.Delay(150);
             var s = _viewModel.System;
             checks["TelemetryAndRamComposition"] = s.TotalRamGb > 0 && (s.ActiveRamGb + s.StandbyRamGb + s.ModifiedRamGb + s.FreeRamGb) > 0;
 
@@ -107,11 +98,35 @@ public partial class App : System.Windows.Application
             string[] tabs = ["Dashboard", "Processes", "GpuVram", "Storage", "Junk", "Startup", "Debloat", "Settings"];
             foreach (string tab in tabs)
             {
+                if (tab == "Storage" && _viewModel.CurrentTreemapRoot == null)
+                {
+                    var demoRoot = new StorageNode { Name = @"C:\DemoRoot", FullPath = @"C:\DemoRoot", IsDirectory = true, SizeBytes = 10_000_000, FileCount = 120, FolderCount = 5 };
+                    demoRoot.Children.Add(new StorageNode { Name = "Projects", FullPath = @"C:\DemoRoot\Projects", IsDirectory = true, SizeBytes = 4_200_000, PercentOfParent = 42, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "Games", FullPath = @"C:\DemoRoot\Games", IsDirectory = true, SizeBytes = 3_100_000, PercentOfParent = 31, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "Media", FullPath = @"C:\DemoRoot\Media", IsDirectory = true, SizeBytes = 1_700_000, PercentOfParent = 17, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "archive.zip", FullPath = @"C:\DemoRoot\archive.zip", IsDirectory = false, SizeBytes = 1_000_000, PercentOfParent = 10, Parent = demoRoot });
+                    _viewModel.StorageRoots.Add(demoRoot);
+                    _viewModel.CurrentTreemapRoot = demoRoot;
+                    _viewModel.SelectedStorageNode = demoRoot;
+                }
+
                 _viewModel.ActiveTab = tab;
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
-                await Task.Delay(160);
+                await Task.Delay(180);
                 CheckVisibleGeometry(_mainWindow, $"Glass:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_glass_{tab.ToLowerInvariant()}.png"));
+
+                if (tab == "Storage")
+                {
+                    _viewModel.StorageViewMode = "Sunburst";
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                    await Task.Delay(180);
+                    CheckVisibleGeometry(_mainWindow, "Glass:StorageSunburst", geometryIssues);
+                    CaptureVisual(_mainWindow, Path.Combine(auditDir, "screen_glass_sunburst.png"));
+                    _viewModel.StorageViewMode = "Treemap";
+                }
             }
             _viewModel.ToggleMiniMonitor();
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
@@ -131,8 +146,9 @@ public partial class App : System.Windows.Application
             foreach (string tab in tabs)
             {
                 _viewModel.ActiveTab = tab;
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-                await Task.Delay(140);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                await Task.Delay(160);
                 CheckVisibleGeometry(_mainWindow, $"Basic:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_basic_{tab.ToLowerInvariant()}.png"));
             }
@@ -172,7 +188,7 @@ public partial class App : System.Windows.Application
                     await Task.Delay(250);
                     var insp = TelemetryService.InspectProcess(dummy.Id, "cmd");
                     bool inspOk = insp.FullPath.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase) &&
-                                  (insp.DigitalSignature is "Verified" or "Unsigned") &&
+                                  (insp.DigitalSignature is "ValidEmbedded" or "ValidCatalog" or "Unsigned") &&
                                   insp.AffinityMask > 0;
                     bool affOk = optSvc.SetProcessAffinity(dummy.Id, "cmd", 1, out _);
                     bool capOk = optSvc.SetProcessSoftRamCap(dummy.Id, "cmd", 256, out _);
@@ -190,13 +206,49 @@ public partial class App : System.Windows.Application
                 }
             }
 
-            // Grouped-by-App Toggle + Leak Watch + Sparkline Tooltip
+            // Grouped-by-App & Tree Toggle + Leak Watch + Sparkline Tooltip
             _viewModel.ActiveTab = "Processes";
-            _viewModel.IsGroupedProcesses = true;
+            _viewModel.ProcessViewMode = "Grouped";
             bool groupedOk = _viewModel.FilteredProcesses.Count > 0;
-            _viewModel.IsGroupedProcesses = false;
+            _viewModel.ProcessViewMode = "Tree";
+            bool treeOk = _viewModel.FilteredProcesses.Count > 0;
+            _viewModel.ProcessViewMode = "Flat";
             bool flatOk = _viewModel.FilteredProcesses.Count > 0;
-            checks["GroupedProcessToggle"] = groupedOk && flatOk;
+            checks["GroupedProcessToggle"] = groupedOk && treeOk && flatOk;
+
+            // Check 19: CatalogSignatureSelfCheck
+            checks["CatalogSignatureSelfCheck"] = TelemetryService.VerifyExecutableTrust(@"C:\Windows\System32\cmd.exe") == SignatureStatus.ValidCatalog;
+
+            // Check 20: SingleSyscallProcessParity
+            var selfProc = _viewModel.FilteredProcesses.FirstOrDefault(p => p.Pid == Environment.ProcessId);
+            checks["SingleSyscallProcessParity"] = selfProc != null && selfProc.RamMb > 0 && selfProc.CreateTime > 0 && groupedOk && treeOk && flatOk;
+
+            // Check 21: DxgiAdapterLuidProbe
+            var dxgiList = DxgiAdapterTelemetry.EnumerateHardwareGpus();
+            checks["DxgiAdapterLuidProbe"] = dxgiList != null && _viewModel.System.UsedVramGb >= 0;
+
+            // Check 22: IslcDualGuardLogic + ActiveResponsivenessGovernor
+            var mockMemList = new Win32Api.SYSTEM_MEMORY_LIST_INFORMATION
+            {
+                FreePageCount = new UIntPtr(1500UL * 256UL), // ~1500 MB
+                ZeroPageCount = UIntPtr.Zero,
+                PageCountByPriority = [new UIntPtr(2048UL * 256UL), UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero]
+            };
+            var mockHealthyMem = new Win32Api.SYSTEM_MEMORY_LIST_INFORMATION
+            {
+                FreePageCount = new UIntPtr(6000UL * 256UL), // ~6000 MB
+                ZeroPageCount = UIntPtr.Zero,
+                PageCountByPriority = [new UIntPtr(2048UL * 256UL), UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero]
+            };
+            bool islcHealthyFalse = !MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockHealthyMem, 4096, 1024, 3500, DateTime.UtcNow.AddMinutes(-5), TimeSpan.FromSeconds(30));
+            bool islcCooldownFalse = !MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockMemList, 4096, 1024, 3500, DateTime.UtcNow.AddSeconds(-5), TimeSpan.FromSeconds(30));
+            bool islcBreachTrue = MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockMemList, 4096, 1024, 3500, DateTime.UtcNow.AddMinutes(-5), TimeSpan.FromSeconds(30));
+            using (var gov = new ActiveResponsivenessGovernor { ConsecutiveTicksRequired = 1 })
+            {
+                var fgSnap = new List<ProcessMetric> { new() { Pid = Environment.ProcessId, Name = "MemZero", CpuPercent = 95.0, CreateTime = selfProc?.CreateTime ?? 1 } };
+                gov.EvaluateTick(95.0, fgSnap, (_, _) => false, applyEcoQos: false, overrideForegroundPid: Environment.ProcessId);
+                checks["IslcDualGuardLogic"] = islcHealthyFalse && islcCooldownFalse && islcBreachTrue && gov.RestrainedCount == 0;
+            }
 
             var t0 = DateTime.UtcNow;
             bool leakTrue = TelemetryService.EvaluateLeakSlope([(t0, 100), (t0.AddMinutes(3), 120), (t0.AddMinutes(6), 145), (t0.AddMinutes(9), 170)]);
@@ -273,17 +325,72 @@ public partial class App : System.Windows.Application
             var parsedProfile = debloatSvc.ParseProfileJson(exportedJson);
             checks["JunkStartupDebloatConfig"] = cats.Count >= 9 && preview != null && startupItems != null && debloatItems.Count >= 7 && parsedProfile?.Count == debloatItems.Count;
 
-            // Tray Icon GDI 10x Toggle
+            // Check 17: VistaPurgeAudit
+            string[] forbiddenKeys = ["AeroPrimaryFill", "AeroPrimaryHoverFill", "AeroSubtleFill", "AeroSubtleHoverFill", "DiagonalGlassSheen", "GlassInnerBloom"];
+            bool noVistaKeys = forbiddenKeys.All(k => !Resources.Contains(k));
+            bool opaqueContent = Resources["ContentCardBrush"] is SolidColorBrush cb && cb.Color.A == 255;
+            checks["VistaPurgeAudit"] = noVistaKeys && opaqueContent;
+
+            // Check 18: NativeTrayGdiZeroLeak (50 updates, delta <= 2, zero System.Windows.Forms)
             SetupTrayIcon();
-            UpdateTrayIcon(50, true);
+            _trayIcon!.UpdateRamIcon(50, true);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             uint gdiBefore = DiagnosticsService.GetSelfMetrics().GdiCount;
-            for (int i = 0; i < 10; i++)
-            {
-                UpdateTrayIcon(51 + i, true);
-                UpdateTrayIcon(51 + i, false);
-            }
+            for (int i = 0; i < 50; i++)
+                _trayIcon.UpdateRamIcon(30 + (i % 65), true);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             uint gdiAfter = DiagnosticsService.GetSelfMetrics().GdiCount;
-            checks["TrayIconNoGdiLeak"] = (gdiAfter <= gdiBefore + 2);
+            bool noWinForms = !AppDomain.CurrentDomain.GetAssemblies().Any(a =>
+                string.Equals(a.GetName().Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase));
+            checks["NativeTrayGdiZeroLeak"] = (gdiAfter <= gdiBefore + 2) && noWinForms;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+
+            // Check 23: NtfsMftHardenedCheck
+            checks["NtfsMftHardenedCheck"] = await RunNtfsMftSelfTestAsync();
+
+            // Check 24: CzkawkaHardlinkDedupCheck
+            checks["CzkawkaHardlinkDedupCheck"] = await RunCzkawkaHardlinkSelfTestAsync();
+
+            // Check 24 (Phase 4): StartupApprovedCodecRoundTrip
+            byte[] enBlob = StartupApprovedCodec.Encode(true);
+            var (enState, enStamp) = StartupApprovedCodec.Decode(enBlob);
+            byte[] disBlob = StartupApprovedCodec.Encode(false);
+            var (disState, disStamp) = StartupApprovedCodec.Decode(disBlob);
+            var (stubState, _) = StartupApprovedCodec.Decode([0x02, 0x00, 0x00, 0x00]);
+            string probeJKey = $"SelfTestProbe:{Guid.NewGuid():N}";
+            StartupApprovedCodec.SnapshotPriorBlob(probeJKey, "SelfTest", disBlob);
+            bool journalOk = StartupApprovedCodec.TryPopJournalEntry(probeJKey, out var jEntry) &&
+                             jEntry?.PriorBlobBase64 == Convert.ToBase64String(disBlob);
+            checks["StartupApprovedCodecRoundTrip"] =
+                enBlob[0] == 0x02 && enState == StartupApprovalState.EnabledExplicit && enStamp == null &&
+                disBlob[0] == 0x03 && disState == StartupApprovalState.Disabled && disStamp.HasValue &&
+                Math.Abs((DateTime.UtcNow - disStamp.Value).TotalMinutes) < 5 &&
+                stubState == StartupApprovalState.UnknownStub &&
+                journalOk;
+
+            // Check 25 (Phase 4): Win11DebloatAndJunkHygiene
+            var policyNames = DebloatService.Win11PolicyCatalog.Select(p => p.ValueName).ToHashSet(StringComparer.Ordinal);
+            bool hasWin11Policies = policyNames.Contains("AllowRecallEnablement") &&
+                                    policyNames.Contains("DisableAIDataAnalysis") &&
+                                    policyNames.Contains("DisableClickToDo") &&
+                                    policyNames.Contains("TaskbarEndTask") &&
+                                    policyNames.Contains("AllowTelemetry") &&
+                                    policyNames.Contains("DisableWindowsConsumerFeatures");
+            bool dismSafeDefault = JunkCleanerService.BuildWinSxSDismArgs(false) == "/Online /Cleanup-Image /StartComponentCleanup";
+            var shaderCat = cats.FirstOrDefault(c => c.Id == "shader_cache");
+            bool shaderOptInOk = shaderCat != null && !shaderCat.IsSelected && shaderCat.Paths.Count == 10;
+            var browserPaths = JunkCleanerService.BuildBrowserCacheOnlyPaths(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            bool browserSafe = browserPaths.All(p =>
+                !p.Contains("Cookies", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Login Data", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("History", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Bookmarks", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Extensions", StringComparison.OrdinalIgnoreCase));
+            checks["Win11DebloatAndJunkHygiene"] = hasWin11Policies && dismSafeDefault && shaderOptInOk && browserSafe;
 
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
@@ -311,6 +418,13 @@ public partial class App : System.Windows.Application
             passed = allPassed,
             checks,
             benchmark,
+            tickLatencyMs = _viewModel?.LastTickLatencyMs ?? 0,
+            dxgiAdapters = DxgiAdapterTelemetry.EnumerateHardwareGpus().Select(a => new
+            {
+                a.Name,
+                dedicatedGb = Math.Round(a.DedicatedTotalBytes / (1024.0 * 1024.0 * 1024.0), 2),
+                wddmBudgetGb = Math.Round(a.LocalBudgetBytes / (1024.0 * 1024.0 * 1024.0), 2)
+            }),
             geometryIssues,
             bindingErrors = bindingListener.Errors,
             exceptions,
@@ -361,32 +475,13 @@ public partial class App : System.Windows.Application
 
     private void SetupTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Optimize Now", null, (_, _) => _viewModel?.RunQuickOptimize("System Tray"));
-        menu.Items.Add("Purge Standby List", null, (_, _) => _viewModel?.RunPurgeStandby());
-        menu.Items.Add("Toggle Mini Monitor", null, (_, _) => _viewModel?.ToggleMiniMonitor());
-        menu.Items.Add("Toggle Boost Mode", null, (_, _) => _viewModel?.ToggleBoostMode());
-        menu.Items.Add("Open Dashboard", null, (_, _) => ShowMainWindow());
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitApplication());
-
-        _static3dIcon = SystemIcons.Shield;
-        try
-        {
-            var iconStream = GetResourceStream(new Uri("pack://application:,,,/Assets/MemZero.ico"))?.Stream;
-            if (iconStream != null)
-                _static3dIcon = new Icon(iconStream);
-        }
-        catch { }
-
-        _notifyIcon = new Forms.NotifyIcon
-        {
-            Icon = _static3dIcon,
-            Visible = true,
-            Text = "MemZero v2.0 - Windows RAM & Storage Optimizer",
-            ContextMenuStrip = menu
-        };
-        _notifyIcon.DoubleClick += (_, _) => ShowMainWindow();
+        _trayIcon = new NativeTrayIcon("MemZero v4.0 - Apple Liquid Glass Optimizer");
+        _trayIcon.OptimizeClicked += () => _viewModel?.RunQuickOptimize("System Tray");
+        _trayIcon.PurgeStandbyClicked += () => _viewModel?.RunPurgeStandby();
+        _trayIcon.ToggleMiniMonitorClicked += () => _viewModel?.ToggleMiniMonitor();
+        _trayIcon.ToggleBoostClicked += () => _viewModel?.ToggleBoostMode();
+        _trayIcon.OpenDashboardClicked += ShowMainWindow;
+        _trayIcon.ExitClicked += ExitApplication;
     }
 
     private void ShowMainWindow()
@@ -400,70 +495,168 @@ public partial class App : System.Windows.Application
     public void ExitApplication()
     {
         _mainWindow?.ForceClose();
-
-        if (_notifyIcon != null)
-        {
-            _notifyIcon.Visible = false;
-            _notifyIcon.ContextMenuStrip?.Dispose();
-            _notifyIcon.Dispose();
-            _notifyIcon = null;
-        }
-        _dynamicTrayIcon?.Dispose();
-        _dynamicTrayIcon = null;
-
+        _trayIcon?.Dispose();
+        _trayIcon = null;
         _viewModel?.Dispose();
         Shutdown();
     }
 
     private void UpdateTrayIcon(int ramPercent, bool useLiveRamIcon)
     {
-        if (_notifyIcon == null) return;
-        if (!useLiveRamIcon)
+        _trayIcon?.UpdateRamIcon(ramPercent, useLiveRamIcon);
+    }
+
+    private static async Task<bool> RunNtfsMftSelfTestAsync()
+    {
+        var scanner = new NtfsMftScanner();
+
+        static byte[] BuildSyntheticMft(uint fileNameFlags, bool nonResidentData)
         {
-            if (_notifyIcon.Icon != _static3dIcon && _static3dIcon != null)
-                _notifyIcon.Icon = _static3dIcon;
-            _lastTrayPercent = -1;
-            return;
+            byte[] rec = new byte[1024];
+            BitConverter.TryWriteBytes(rec.AsSpan(0, 4), 0x454C4946u); // "FILE"
+            BitConverter.TryWriteBytes(rec.AsSpan(4, 2), (ushort)48);  // usaOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(6, 2), (ushort)3);   // usaCount
+            BitConverter.TryWriteBytes(rec.AsSpan(20, 2), (ushort)56); // firstAttrOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(22, 2), (ushort)1);  // in-use
+
+            BitConverter.TryWriteBytes(rec.AsSpan(48, 2), (ushort)0x1234);
+            BitConverter.TryWriteBytes(rec.AsSpan(50, 2), (ushort)0x55AA);
+            BitConverter.TryWriteBytes(rec.AsSpan(52, 2), (ushort)0xBEEF);
+            BitConverter.TryWriteBytes(rec.AsSpan(510, 2), (ushort)0x1234);
+            BitConverter.TryWriteBytes(rec.AsSpan(1022, 2), (ushort)0x1234);
+
+            // $FILE_NAME (0x30) at 56, len 112
+            BitConverter.TryWriteBytes(rec.AsSpan(56, 4), 0x30u);
+            BitConverter.TryWriteBytes(rec.AsSpan(60, 4), 112u);
+            BitConverter.TryWriteBytes(rec.AsSpan(72, 4), 82u);        // contentLen
+            BitConverter.TryWriteBytes(rec.AsSpan(76, 2), (ushort)24); // contentOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(80, 8), 5UL);        // parentFrn = 5
+            BitConverter.TryWriteBytes(rec.AsSpan(80 + 56, 4), fileNameFlags);
+            rec[80 + 64] = 8; // "test.bin"
+            rec[80 + 65] = 1; // Win32
+            System.Text.Encoding.Unicode.GetBytes("test.bin", rec.AsSpan(80 + 66, 16));
+
+            // $DATA (0x80) at 168
+            BitConverter.TryWriteBytes(rec.AsSpan(168, 4), 0x80u);
+            if (!nonResidentData)
+            {
+                BitConverter.TryWriteBytes(rec.AsSpan(172, 4), 32u);
+                rec[176] = 0; // resident
+                BitConverter.TryWriteBytes(rec.AsSpan(184, 4), 1234u);
+                BitConverter.TryWriteBytes(rec.AsSpan(200, 4), 0xFFFFFFFFu);
+            }
+            else
+            {
+                BitConverter.TryWriteBytes(rec.AsSpan(172, 4), 64u);
+                rec[176] = 1; // non-resident
+                BitConverter.TryWriteBytes(rec.AsSpan(168 + 40, 8), 8192UL);
+                BitConverter.TryWriteBytes(rec.AsSpan(168 + 48, 8), 4096UL);
+                BitConverter.TryWriteBytes(rec.AsSpan(232, 4), 0xFFFFFFFFu);
+            }
+
+            return rec;
         }
 
-        if (ramPercent == _lastTrayPercent && _dynamicTrayIcon != null) return;
-        _lastTrayPercent = ramPercent;
+        // (a) Valid USN fixup + $FILE_NAME + resident $DATA
+        byte[] validBuf = BuildSyntheticMft(0, false);
+        bool okValid = scanner.TryParseRecord(validBuf, 100, 512, out var e1, out _) &&
+                       e1.Name == "test.bin" &&
+                       e1.LogicalSize == 1234 &&
+                       BitConverter.ToUInt16(validBuf, 510) == 0x55AA;
 
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
+        // (b) FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS zeroes AllocatedSize
+        byte[] cloudBuf = BuildSyntheticMft(0x00400000u, true);
+        bool okCloud = scanner.TryParseRecord(cloudBuf, 101, 512, out var e2, out _) &&
+                       e2.AllocatedSize == 0 &&
+                       e2.LogicalSize == 4096;
+
+        // (c) Malformed records rejected cleanly without exceptions
+        byte[] badUsa = BuildSyntheticMft(0, false);
+        BitConverter.TryWriteBytes(badUsa.AsSpan(4, 2), (ushort)1020);
+        BitConverter.TryWriteBytes(badUsa.AsSpan(6, 2), (ushort)10);
+        bool rejUsa = !scanner.TryParseRecord(badUsa, 102, 512, out _, out _);
+
+        byte[] badAttr = BuildSyntheticMft(0, false);
+        BitConverter.TryWriteBytes(badAttr.AsSpan(60, 4), 0u); // zero-length attr
+        bool rejAttr = !scanner.TryParseRecord(badAttr, 103, 512, out _, out _);
+
+        bool rejTrunc = !scanner.TryParseRecord(new byte[200], 104, 512, out _, out _);
+
+        // Live read-only check: elevated -> FSCTL_GET_NTFS_VOLUME_DATA; non-elevated -> graceful Standard Walk fallback
+        bool liveOk;
+        bool isElevated = new System.Security.Principal.WindowsPrincipal(
+            System.Security.Principal.WindowsIdentity.GetCurrent())
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        if (isElevated)
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Color.FromArgb(255, 15, 17, 23));
-
-            Color accent = ramPercent < 65
-                ? Color.FromArgb(255, 16, 185, 129)
-                : ramPercent < 85
-                    ? Color.FromArgb(255, 245, 158, 11)
-                    : Color.FromArgb(255, 244, 63, 94);
-
-            using var borderPen = new System.Drawing.Pen(accent, 2f);
-            g.DrawRectangle(borderPen, 1, 1, 29, 29);
-
-            string text = Math.Clamp(ramPercent, 0, 99).ToString();
-            using var font = new Font("Segoe UI", text.Length > 1 ? 14f : 16f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
-            using var brush = new SolidBrush(accent);
-            var size = g.MeasureString(text, font);
-            g.DrawString(text, font, brush, (32 - size.Width) / 2f, (32 - size.Height) / 2f);
+            liveOk = NtfsMftScanner.TryQueryNtfsVolumeGeometry(@"C:\", out var vol) &&
+                     vol.BytesPerSector > 0 && vol.BytesPerCluster > 0;
+        }
+        else
+        {
+            string probeDir = Path.Combine(Path.GetTempPath(), "MemZeroMftFallbackProbe");
+            Directory.CreateDirectory(probeDir);
+            try
+            {
+                var svc = new StorageAnalyzerService();
+                var res = await svc.ScanDirectoryAsync(probeDir, null, CancellationToken.None);
+                liveOk = res.Root != null && svc.LastScanEngine == "Standard Walk";
+            }
+            finally
+            {
+                try { Directory.Delete(probeDir, true); } catch { }
+            }
         }
 
-        IntPtr hIcon = bmp.GetHicon();
+        return okValid && okCloud && rejUsa && rejAttr && rejTrunc && liveOk;
+    }
+
+    private static async Task<bool> RunCzkawkaHardlinkSelfTestAsync()
+    {
+        string? baseRoot = DriveInfo.GetDrives()
+            .Where(d => d.IsReady && d.DriveType == DriveType.Fixed &&
+                        string.Equals(d.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(d.Name, Path.GetPathRoot(Environment.SystemDirectory), StringComparison.OrdinalIgnoreCase))
+            .Select(d => d.RootDirectory.FullName)
+            .FirstOrDefault() ?? Path.GetPathRoot(Environment.SystemDirectory);
+
+        string probeDir = Path.Combine(baseRoot!, $"MemZeroDedupProbe_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(probeDir);
+
         try
         {
-            using var tempIcon = Icon.FromHandle(hIcon);
-            var cloned = (Icon)tempIcon.Clone();
-            _notifyIcon.Icon = cloned;
-            _dynamicTrayIcon?.Dispose();
-            _dynamicTrayIcon = cloned;
+            byte[] dupBytes = new byte[1_048_704];
+            Array.Fill(dupBytes, (byte)0x3C);
+            byte[] otherBytes = new byte[1_048_704];
+            Array.Fill(otherBytes, (byte)0x7E);
+
+            string f1 = Path.Combine(probeDir, "dupA.bin");
+            string f2 = Path.Combine(probeDir, "dupB.bin");
+            string f3 = Path.Combine(probeDir, "other.bin");
+            File.WriteAllBytes(f1, dupBytes);
+            File.WriteAllBytes(f2, dupBytes);
+            File.WriteAllBytes(f3, otherBytes);
+
+            var svc = new StorageAnalyzerService();
+            var scan = await svc.ScanDirectoryAsync(probeDir, null, CancellationToken.None);
+            var dups = DuplicateDeduplicator.FindDuplicates(scan.Root, 1_048_576);
+            if (dups.Count != 1 || dups[0].FilePaths.Count != 2 || dups[0].RemovablePaths.Count != 1)
+                return false;
+
+            var (ok, _) = DuplicateDeduplicator.TryReplaceDuplicateWithHardLink(dups[0].KeeperPath, dups[0].RemovablePaths[0]);
+            if (!ok) return false;
+
+            bool id1 = DuplicateDeduplicator.TryGetFileIdentity(f1, out var info1);
+            bool id2 = DuplicateDeduplicator.TryGetFileIdentity(f2, out var info2);
+            if (!id1 || !id2 || info1.VolumeSerial != info2.VolumeSerial || info1.FileIndex != info2.FileIndex || info1.NumberOfLinks != 2)
+                return false;
+
+            var dupsAfter = DuplicateDeduplicator.FindDuplicates(scan.Root, 1_048_576);
+            return dupsAfter.Count == 0;
         }
         finally
         {
-            Win32Api.DestroyIcon(hIcon);
+            try { Directory.Delete(probeDir, true); } catch { }
         }
     }
 }

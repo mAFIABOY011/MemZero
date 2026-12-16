@@ -182,23 +182,27 @@ public class MainViewModel : ObservableObject, IDisposable
     private string _selfTestOutput = string.Empty;
     public string SelfTestOutput { get => _selfTestOutput; set => SetProperty(ref _selfTestOutput, value); }
 
+    private readonly ActiveResponsivenessGovernor _governor = new();
+    private DateTime _lastIslcPurgeUtc = DateTime.MinValue;
+    public double LastTickLatencyMs { get; private set; }
+
     private Views.MiniMonitorWindow? _miniMonitor;
 
-    // Process Inspector Drawer, Grouped View & Leak Watch
-    private bool _isGroupedProcesses;
-    public bool IsGroupedProcesses
+    // Process Inspector Drawer, Flat|Grouped|Tree View & Leak Watch
+    private string _processViewMode = "Flat";
+    public string ProcessViewMode
     {
-        get => _isGroupedProcesses;
+        get => _processViewMode;
         set
         {
-            if (SetProperty(ref _isGroupedProcesses, value))
+            if (SetProperty(ref _processViewMode, value))
             {
                 OnPropertyChanged(nameof(ProcessViewModeLabel));
                 ApplyProcessFilter();
             }
         }
     }
-    public string ProcessViewModeLabel => IsGroupedProcesses ? "Grouped View" : "Flat View";
+    public string ProcessViewModeLabel => $"View: {ProcessViewMode}";
 
     private bool _isInspectorOpen;
     public bool IsInspectorOpen { get => _isInspectorOpen; set => SetProperty(ref _isInspectorOpen, value); }
@@ -254,8 +258,71 @@ public class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<DuplicateFileGroup> DuplicateGroups { get; } = new();
     public ObservableCollection<StorageNode> EmptyFolders { get; } = new();
     public ObservableCollection<string> JunkPreviewFiles { get; } = new();
+    public ObservableCollection<StorageNode> StagedDeleteItems { get; } = new();
+
+    private readonly List<StartupItem> _allStartupItems = new();
+    private CancellationTokenSource? _winSxsCts;
+
+    private bool _hideMicrosoftSigned;
+    public bool HideMicrosoftSigned
+    {
+        get => _hideMicrosoftSigned;
+        set { if (SetProperty(ref _hideMicrosoftSigned, value)) ApplyStartupFilter(); }
+    }
+
+    private bool _winSxSResetBase;
+    public bool WinSxSResetBase
+    {
+        get => _winSxSResetBase;
+        set => SetProperty(ref _winSxSResetBase, value);
+    }
+
+    private string _winSxSStatus = "Official DISM /StartComponentCleanup (safe, non-destructive)";
+    public string WinSxSStatus { get => _winSxSStatus; set => SetProperty(ref _winSxSStatus, value); }
+
+    public ICommand RunWinSxSCleanupCommand { get; }
+    public ICommand CancelWinSxSCommand { get; }
+    public ICommand RestoreStartupCommand { get; }
+
+    private string _storageViewMode = "Treemap";
+    public string StorageViewMode
+    {
+        get => _storageViewMode;
+        set
+        {
+            if (SetProperty(ref _storageViewMode, value))
+            {
+                OnPropertyChanged(nameof(IsTreemapView));
+                OnPropertyChanged(nameof(IsSunburstView));
+            }
+        }
+    }
+    public bool IsTreemapView => StorageViewMode == "Treemap";
+    public bool IsSunburstView => StorageViewMode == "Sunburst";
+
+    private string _storageScanEngineBadge = "Ready";
+    public string StorageScanEngineBadge { get => _storageScanEngineBadge; set => SetProperty(ref _storageScanEngineBadge, value); }
+
+    private string _referenceFolder = string.Empty;
+    public string ReferenceFolder { get => _referenceFolder; set => SetProperty(ref _referenceFolder, value); }
+
+    public string StagedSummary => StagedDeleteItems.Count == 0
+        ? "0 staged · 0 B"
+        : $"{StagedDeleteItems.Count} staged · {StorageNode.FormatBytes(StagedDeleteItems.Sum(n => n.SizeBytes))}";
+
+    public ICommand SetStorageViewModeCommand { get; }
+    public ICommand StageStorageItemCommand { get; }
+    public ICommand UnstageStorageItemCommand { get; }
+    public ICommand ClearStagedCommand { get; }
+    public ICommand RecycleStagedCommand { get; }
+    public ICommand DeleteStagedCommand { get; }
+    public ICommand BrowseReferenceFolderCommand { get; }
+    public ICommand DeduplicateHardlinkCommand { get; }
 
     public ICommand ToggleProcessViewModeCommand { get; }
+    public ICommand SetProcessViewModeCommand { get; }
+    public ICommand ToggleEfficiencyModeCommand { get; }
+    public ICommand CleanMemoryRegionsCommand { get; }
     public ICommand CloseInspectorCommand { get; }
     public ICommand ApplyAffinityCommand { get; }
     public ICommand ApplyIoPriorityCommand { get; }
@@ -276,6 +343,35 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand RestartExplorerCommand { get; }
     public ICommand ToggleMiniMonitorCommand { get; }
     public ICommand ToggleRenderModeCommand { get; }
+    public ICommand ExecutePaletteItemCommand { get; }
+
+    private bool _isCommandPaletteOpen;
+    public bool IsCommandPaletteOpen
+    {
+        get => _isCommandPaletteOpen;
+        set
+        {
+            if (SetProperty(ref _isCommandPaletteOpen, value) && value)
+            {
+                CommandPaletteQuery = string.Empty;
+                FilterPaletteCommands();
+            }
+        }
+    }
+
+    private string _commandPaletteQuery = string.Empty;
+    public string CommandPaletteQuery
+    {
+        get => _commandPaletteQuery;
+        set
+        {
+            if (SetProperty(ref _commandPaletteQuery, value))
+                FilterPaletteCommands();
+        }
+    }
+
+    public ObservableCollection<CommandPaletteItem> FilteredPaletteCommands { get; } = new();
+    private readonly List<CommandPaletteItem> _allPaletteCommands = new();
     public ICommand RunApiSelfTestCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
     public ICommand CloseAllActiveGpuAppsCommand { get; }
@@ -323,6 +419,15 @@ public class MainViewModel : ObservableObject, IDisposable
         RestartExplorerCommand = new RelayCommand(_ => RestartExplorer());
         ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
         ToggleRenderModeCommand = new RelayCommand(_ => IsBasicMode = !IsBasicMode);
+        ExecutePaletteItemCommand = new RelayCommand(p =>
+        {
+            if (p is CommandPaletteItem item)
+            {
+                IsCommandPaletteOpen = false;
+                if (item.Command.CanExecute(item.Parameter))
+                    item.Command.Execute(item.Parameter);
+            }
+        });
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
         CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
@@ -366,8 +471,15 @@ public class MainViewModel : ObservableObject, IDisposable
 
         ScanJunkCommand = new RelayCommand(_ => ScanJunkAsync());
         CleanJunkCommand = new RelayCommand(_ => CleanJunkAsync());
+        RunWinSxSCleanupCommand = new RelayCommand(_ => RunWinSxSCleanupAsync());
+        CancelWinSxSCommand = new RelayCommand(_ => _winSxsCts?.Cancel());
+        RestoreStartupCommand = new RelayCommand(p => RestoreStartupItem(p as StartupItem));
 
-        ToggleProcessViewModeCommand = new RelayCommand(_ => IsGroupedProcesses = !IsGroupedProcesses);
+        ToggleProcessViewModeCommand = new RelayCommand(_ =>
+            ProcessViewMode = ProcessViewMode == "Flat" ? "Grouped" : ProcessViewMode == "Grouped" ? "Tree" : "Flat");
+        SetProcessViewModeCommand = new RelayCommand(p => ProcessViewMode = p?.ToString() ?? "Flat");
+        ToggleEfficiencyModeCommand = new RelayCommand(p => ToggleInspectorEfficiencyMode(p is bool b ? b : true));
+        CleanMemoryRegionsCommand = new RelayCommand(_ => RunCleanMemoryRegions());
         CloseInspectorCommand = new RelayCommand(_ => IsInspectorOpen = false);
         ApplyAffinityCommand = new RelayCommand(_ => ApplyAffinity());
         ApplyIoPriorityCommand = new RelayCommand(_ => ApplyIoPriority());
@@ -375,11 +487,37 @@ public class MainViewModel : ObservableObject, IDisposable
         FindDuplicatesCommand = new RelayCommand(_ => RunDuplicateScanAsync());
         FindEmptyFoldersCommand = new RelayCommand(_ => RunEmptyFolderScan());
         ExportStorageCsvCommand = new RelayCommand(_ => ExportStorageCsv());
+        SetStorageViewModeCommand = new RelayCommand(p => StorageViewMode = p?.ToString() ?? "Treemap");
+        StageStorageItemCommand = new RelayCommand(p => StageStorageItem(p as StorageNode ?? SelectedStorageNode));
+        UnstageStorageItemCommand = new RelayCommand(p => UnstageStorageItem(p as StorageNode));
+        ClearStagedCommand = new RelayCommand(_ => { StagedDeleteItems.Clear(); OnPropertyChanged(nameof(StagedSummary)); });
+        RecycleStagedCommand = new RelayCommand(_ => ExecuteStagedDeleteAsync(permanent: false));
+        DeleteStagedCommand = new RelayCommand(_ => ExecuteStagedDeleteAsync(permanent: true));
+        BrowseReferenceFolderCommand = new RelayCommand(_ => BrowseReferenceFolder());
+        DeduplicateHardlinkCommand = new RelayCommand(p => DeduplicateWithHardlinkAsync(p as DuplicateFileGroup));
         PreviewJunkCommand = new RelayCommand(_ => PreviewJunkFiles());
         CreateRestorePointCommand = new RelayCommand(_ => CreateRestorePointAsync());
         ApplyDebloatProfileCommand = new RelayCommand(p => ApplyDebloatProfile(p?.ToString() ?? "Balanced"));
         ExportDebloatProfileCommand = new RelayCommand(_ => ExportDebloatProfile());
         ImportDebloatProfileCommand = new RelayCommand(_ => ImportDebloatProfile());
+
+        _allPaletteCommands.AddRange(new[]
+        {
+            new CommandPaletteItem("Go to Dashboard", "System metrics, RAM composition & sparklines", NavigateCommand, "Dashboard"),
+            new CommandPaletteItem("Go to Processes", "Process Explorer, Inspector & File Lock Finder", NavigateCommand, "Processes"),
+            new CommandPaletteItem("Go to GPU & VRAM", "Per-process GPU % & Dedicated/Shared VRAM", NavigateCommand, "GpuVram"),
+            new CommandPaletteItem("Go to Storage Analyzer", "Treemap, Duplicates, Empty Folders & CSV", NavigateCommand, "Storage"),
+            new CommandPaletteItem("Go to Junk Cleaner", "Caches, Browser Cache-Only & Dry-Run Preview", NavigateCommand, "Junk"),
+            new CommandPaletteItem("Go to Startup Sentinel", "Reversible StartupApproved & active PIDs", NavigateCommand, "Startup"),
+            new CommandPaletteItem("Go to Debloat & Services", "Safe telemetry/widgets/restore point & profiles", NavigateCommand, "Debloat"),
+            new CommandPaletteItem("Go to Settings & Logs", "Auto-optimize, exclusions & API self-test", NavigateCommand, "Settings"),
+            new CommandPaletteItem("Quick Optimize", "Trim working sets & purge standby list", QuickOptimizeCommand, null),
+            new CommandPaletteItem("Purge Standby List", "Free standby pages without trimming active apps", PurgeStandbyCommand, null),
+            new CommandPaletteItem("Toggle Basic Mode", "Switch between Liquid Glass & Zero-GPU Basic Mode", ToggleRenderModeCommand, null),
+            new CommandPaletteItem("Toggle Mini Monitor", "Show/hide always-on-top floating RAM pill", ToggleMiniMonitorCommand, null),
+            new CommandPaletteItem("Run API Self-Test", "Verify Win32 privileges, PDH & Restart Manager", RunApiSelfTestCommand, null)
+        });
+        FilterPaletteCommands();
 
         var privs = PrivilegeService.EnableRequiredPrivileges();
         foreach (var kv in privs)
@@ -505,7 +643,34 @@ public class MainViewModel : ObservableObject, IDisposable
             TrayRamPercentChanged?.Invoke((int)Math.Round(sys.RamPercent), Config.UseLiveRamTrayIcon);
 
             var (selfMb, handles, gdi) = DiagnosticsService.GetSelfMetrics();
+            LastTickLatencyMs = sw.ElapsedMilliseconds;
             DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}  |  GDI: {gdi}";
+
+            if (Config.IslcEnabled &&
+                MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(
+                    _telemetryService.LatestMemoryListInfo,
+                    _telemetryService.PageSizeBytes,
+                    Config.IslcMinStandbyMb,
+                    Config.IslcMaxFreeRamMb,
+                    _lastIslcPurgeUtc,
+                    TimeSpan.FromSeconds(Math.Max(5, Config.IslcCooldownSeconds))))
+            {
+                _lastIslcPurgeUtc = DateTime.UtcNow;
+                _ = Task.Run(() =>
+                {
+                    if (_optimizerService.PurgeStandbyList(out string reason))
+                        global::System.Windows.Application.Current.Dispatcher.Invoke(() => Log("ISLC", reason));
+                });
+            }
+
+            if (Config.ResponsivenessGovernorEnabled)
+            {
+                _governor.EvaluateTick(
+                    sys.CpuPercent,
+                    procs,
+                    (pid, name) => MemoryOptimizerService.IsProtectedProcess(name, pid) || _configService.IsExcluded(name),
+                    Config.GovernorEcoQosEscalation);
+            }
 
             UpdateSparklines(sys);
             UpdateTopRamConsumers(procs);
@@ -594,7 +759,7 @@ public class MainViewModel : ObservableObject, IDisposable
                 p.Pid.ToString().Contains(q)).ToList();
 
         List<ProcessMetric> desired;
-        if (IsGroupedProcesses)
+        if (ProcessViewMode == "Grouped")
         {
             desired = baseDesired
                 .GroupBy(p => ConfigService.NormalizeName(p.Name), StringComparer.OrdinalIgnoreCase)
@@ -625,6 +790,12 @@ public class MainViewModel : ObservableObject, IDisposable
             FilteredProcesses.Clear();
             foreach (var item in desired) FilteredProcesses.Add(item);
         }
+        else if (ProcessViewMode == "Tree")
+        {
+            desired = BuildProcessTree(baseDesired);
+            FilteredProcesses.Clear();
+            foreach (var item in desired) FilteredProcesses.Add(item);
+        }
         else
         {
             desired = baseDesired;
@@ -632,7 +803,7 @@ public class MainViewModel : ObservableObject, IDisposable
 
             for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
             {
-                if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid) || FilteredProcesses[i].InstanceCount > 1)
+                if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid) || FilteredProcesses[i].InstanceCount > 1 || FilteredProcesses[i].TreeDepth > 0)
                     FilteredProcesses.RemoveAt(i);
             }
 
@@ -653,6 +824,7 @@ public class MainViewModel : ObservableObject, IDisposable
                     existing.IsProtected = fresh.IsProtected;
                     existing.IsExcluded = fresh.IsExcluded;
                     existing.IsLeakWarning = fresh.IsLeakWarning;
+                    existing.TreeDepth = 0;
                 }
                 else
                 {
@@ -962,8 +1134,12 @@ public class MainViewModel : ObservableObject, IDisposable
             CurrentTreemapRoot = root;
             SelectedStorageNode = root;
             foreach (var ext in exts) ExtensionStats.Add(ext);
-            StorageScanStatus = $"Completed: {root.FileCount:N0} files in {root.FolderCount:N0} folders ({root.FormattedSize})";
-            Log("STORAGE", $"Scanned {SelectedDrive}: {root.FormattedSize} across {root.FileCount:N0} files.");
+            LargestFiles.Clear();
+            foreach (var lf in StorageAnalyzerService.GetTopLargestFiles(root, 100))
+                LargestFiles.Add(lf);
+            StorageScanEngineBadge = $"{_storageService.LastScanEngine} · {_storageService.LastScanElapsedMs:F0} ms";
+            StorageScanStatus = $"Completed ({_storageService.LastScanEngine}): {root.FileCount:N0} files in {root.FolderCount:N0} folders ({root.FormattedSize})";
+            Log("STORAGE", $"Scanned {SelectedDrive} via {_storageService.LastScanEngine} in {_storageService.LastScanElapsedMs:F0} ms: {root.FormattedSize} across {root.FileCount:N0} files.");
         }
         catch (OperationCanceledException)
         {
@@ -1084,7 +1260,9 @@ public class MainViewModel : ObservableObject, IDisposable
                 u.Category.FileCount = u.FileCount;
                 u.Category.StatusText = u.StatusText;
             }
-            JunkStatusSummary = $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} files removed, {skipped:N0} locked files skipped).";
+            JunkStatusSummary = _junkService.LastLockedDetails.Count > 0
+                ? $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} removed, {skipped:N0} locked: {string.Join("; ", _junkService.LastLockedDetails.Take(3))})"
+                : $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} files removed, {skipped:N0} locked files skipped).";
             Log("CLEANER", JunkStatusSummary);
         }
         catch (Exception ex)
@@ -1097,19 +1275,80 @@ public class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async void RunWinSxSCleanupAsync()
+    {
+        if (_winSxsCts != null) return;
+        if (WinSxSResetBase)
+        {
+            var confirm = global::System.Windows.MessageBox.Show(
+                "Running DISM with /ResetBase permanently removes superseded component backups.\n" +
+                "Existing Windows Updates can NO LONGER be uninstalled afterward (future updates remain uninstallable).\n\nProceed?",
+                "Confirm WinSxS /ResetBase",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
+        _winSxsCts = new CancellationTokenSource();
+        WinSxSStatus = "Running DISM WinSxS Component Store Cleanup...";
+        var prog = new Progress<(int Percent, string Line)>(p =>
+        {
+            WinSxSStatus = p.Percent >= 0 ? $"DISM {p.Percent}% — {p.Line}" : p.Line;
+        });
+
+        try
+        {
+            var (_, summary) = await _junkService.RunWinSxSCleanupAsync(WinSxSResetBase, prog, _winSxsCts.Token);
+            WinSxSStatus = summary;
+            Log("CLEANER", summary);
+        }
+        catch (OperationCanceledException)
+        {
+            WinSxSStatus = "DISM WinSxS cleanup cancelled.";
+        }
+        catch (Exception ex)
+        {
+            WinSxSStatus = $"DISM error: {ex.Message}";
+        }
+        finally
+        {
+            _winSxsCts?.Dispose();
+            _winSxsCts = null;
+        }
+    }
+
     private async void LoadStartupItems()
     {
         try
         {
             var items = await Task.Run(() => _startupService.ScanAllStartupItems());
-            StartupItems.Clear();
-            foreach (var item in items)
-                StartupItems.Add(item);
+            _allStartupItems.Clear();
+            _allStartupItems.AddRange(items);
+            ApplyStartupFilter();
+            _ = StartupSentinelService.VerifyStartupSignaturesAsync(items, CancellationToken.None);
         }
         catch (Exception ex)
         {
             Log("ERROR", $"Startup scan failed: {ex.Message}");
         }
+    }
+
+    private void ApplyStartupFilter()
+    {
+        StartupItems.Clear();
+        foreach (var item in _allStartupItems)
+        {
+            if (HideMicrosoftSigned && item.IsMicrosoftSigned) continue;
+            StartupItems.Add(item);
+        }
+    }
+
+    private async void RestoreStartupItem(StartupItem? item)
+    {
+        if (item == null) return;
+        var (ok, msg) = await Task.Run(() => _startupService.RestorePriorState(item));
+        Log("SENTINEL", msg);
+        if (ok) LoadStartupItems();
     }
 
     private async void DisableStartupItem(StartupItem? item)
@@ -1228,12 +1467,130 @@ public class MainViewModel : ObservableObject, IDisposable
     {
         if (StorageRoots.Count == 0) { Log("STORAGE", "Run a Storage Scan first."); return; }
         var root = StorageRoots[0];
-        Log("STORAGE", "Scanning for duplicate files (>1 MB)...");
-        var dups = await Task.Run(() => StorageAnalyzerService.FindDuplicates(root));
+        string? refDir = string.IsNullOrWhiteSpace(ReferenceFolder) ? null : ReferenceFolder;
+        Log("STORAGE", "Scanning for duplicate files (>1 MB, 4-stage Czkawka pipeline)...");
+        var dups = await Task.Run(() => StorageAnalyzerService.FindDuplicates(root, 1_048_576, refDir));
         DuplicateGroups.Clear();
         foreach (var d in dups) DuplicateGroups.Add(d);
         Log("STORAGE", $"Found {dups.Count} duplicate file group(s).");
         SelfTrim();
+    }
+
+    public void StageStorageItem(StorageNode? node)
+    {
+        if (node == null || node.Parent == null) return;
+        if (StorageAnalyzerService.IsProtectedSystemPath(node.FullPath))
+        {
+            Log("WARN", $"Blocked staging protected system path: {node.FullPath}");
+            return;
+        }
+        if (!StagedDeleteItems.Contains(node))
+        {
+            StagedDeleteItems.Add(node);
+            OnPropertyChanged(nameof(StagedSummary));
+        }
+    }
+
+    public void UnstageStorageItem(StorageNode? node)
+    {
+        if (node == null) return;
+        if (StagedDeleteItems.Remove(node))
+            OnPropertyChanged(nameof(StagedSummary));
+    }
+
+    private async void ExecuteStagedDeleteAsync(bool permanent)
+    {
+        if (StagedDeleteItems.Count == 0) return;
+        var items = StagedDeleteItems.ToList();
+        long totalBytes = items.Sum(i => i.SizeBytes);
+        string title = permanent ? "Confirm Permanent Delete (Staged)" : "Confirm Recycle (Staged)";
+        string prompt = permanent
+            ? $"PERMANENTLY delete {items.Count} staged item(s) ({StorageNode.FormatBytes(totalBytes)})?\nThis cannot be undone."
+            : $"Move {items.Count} staged item(s) ({StorageNode.FormatBytes(totalBytes)}) to the Recycle Bin?";
+        var confirm = global::System.Windows.MessageBox.Show(prompt, title, MessageBoxButton.YesNo,
+            permanent ? MessageBoxImage.Warning : MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        int deletedCount = 0;
+        foreach (var node in items)
+        {
+            var (ok, msg) = await Task.Run(() => permanent
+                ? StorageAnalyzerService.PermanentDelete(node.FullPath)
+                : StorageAnalyzerService.SendToRecycleBin(node.FullPath));
+            Log("STORAGE", msg);
+            if (!ok) continue;
+
+            deletedCount++;
+            StagedDeleteItems.Remove(node);
+            ApplyInPlaceDeletion(node);
+        }
+
+        OnPropertyChanged(nameof(StagedSummary));
+        if (deletedCount > 0 && StorageRoots.Count > 0)
+        {
+            StorageAnalyzerService.RecomputePercentages(StorageRoots[0]);
+            var refreshRoot = CurrentTreemapRoot;
+            CurrentTreemapRoot = null;
+            CurrentTreemapRoot = refreshRoot ?? StorageRoots[0];
+        }
+    }
+
+    private void ApplyInPlaceDeletion(StorageNode node)
+    {
+        if (node.Parent == null) return;
+        node.Parent.Children.Remove(node);
+        long deltaBytes = node.SizeBytes;
+        long deltaFiles = node.FileCount;
+        long deltaFolders = node.IsDirectory ? node.FolderCount + 1 : 0;
+
+        var cur = node.Parent;
+        while (cur != null)
+        {
+            cur.SizeBytes = Math.Max(0, cur.SizeBytes - deltaBytes);
+            cur.FileCount = Math.Max(0, cur.FileCount - deltaFiles);
+            cur.FolderCount = Math.Max(0, cur.FolderCount - deltaFolders);
+            cur = cur.Parent;
+        }
+    }
+
+    private void BrowseReferenceFolder()
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Select Protected Reference Folder" };
+        if (dlg.ShowDialog() == true)
+            ReferenceFolder = dlg.FolderName;
+    }
+
+    private async void DeduplicateWithHardlinkAsync(DuplicateFileGroup? group)
+    {
+        if (group == null || group.RemovablePaths.Count == 0)
+        {
+            Log("STORAGE", "No non-reference duplicate paths available to hardlink.");
+            return;
+        }
+
+        string keeper = group.KeeperPath;
+        var targets = group.RemovablePaths.ToList();
+        var confirm = global::System.Windows.MessageBox.Show(
+            $"Replace {targets.Count} duplicate file(s) ({group.FormattedWasted} savings) with NTFS hardlinks to:\n{keeper}\n\n" +
+            "WARNING: Hardlinked paths share ONE underlying file on disk. Editing either path modifies both.",
+            "Confirm NTFS Hardlink Deduplication",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        int linked = 0;
+        foreach (var dup in targets)
+        {
+            var (ok, msg) = await Task.Run(() => DuplicateDeduplicator.TryReplaceDuplicateWithHardLink(keeper, dup));
+            Log("STORAGE", msg);
+            if (ok) linked++;
+        }
+
+        if (linked > 0)
+        {
+            DuplicateGroups.Remove(group);
+            Log("STORAGE", $"Hardlink deduplication complete: {linked} file(s) linked to {keeper}.");
+        }
     }
 
     private void RunEmptyFolderScan()
@@ -1296,6 +1653,21 @@ public class MainViewModel : ObservableObject, IDisposable
         LoadDebloatFeatures();
     }
 
+    private void FilterPaletteCommands()
+    {
+        string q = CommandPaletteQuery.Trim();
+        FilteredPaletteCommands.Clear();
+        foreach (var item in _allPaletteCommands)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                item.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                item.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredPaletteCommands.Add(item);
+            }
+        }
+    }
+
     public void Log(string category, string message)
     {
         ActivityLogs.Insert(0, new ActivityLogEntry { Category = category, Message = message });
@@ -1308,8 +1680,75 @@ public class MainViewModel : ObservableObject, IDisposable
         _pollTimer.Stop();
         _storageCts?.Cancel();
         _storageCts?.Dispose();
+        _governor.Dispose();
         if (_boostService.IsBoostActive)
             _boostService.DisableBoost();
         _telemetryService.Dispose();
+    }
+
+    private static List<ProcessMetric> BuildProcessTree(List<ProcessMetric> flat)
+    {
+        var byPid = flat.ToDictionary(p => p.Pid);
+        var children = new Dictionary<int, List<ProcessMetric>>();
+        var roots = new List<ProcessMetric>();
+
+        foreach (var p in flat)
+        {
+            if (p.ParentPid > 0 && p.ParentPid != p.Pid &&
+                byPid.TryGetValue(p.ParentPid, out var parent) &&
+                parent.CreateTime <= p.CreateTime)
+            {
+                if (!children.TryGetValue(parent.Pid, out var list))
+                    children[parent.Pid] = list = new List<ProcessMetric>();
+                list.Add(p);
+            }
+            else
+            {
+                roots.Add(p);
+            }
+        }
+
+        var ordered = new List<ProcessMetric>(flat.Count);
+        var visited = new HashSet<int>();
+        foreach (var r in roots.OrderByDescending(x => x.RamMb))
+            TraverseTree(r, 0, children, visited, ordered);
+        return ordered;
+    }
+
+    private static void TraverseTree(
+        ProcessMetric node,
+        int depth,
+        Dictionary<int, List<ProcessMetric>> children,
+        HashSet<int> visited,
+        List<ProcessMetric> output)
+    {
+        if (!visited.Add(node.Pid)) return;
+        node.TreeDepth = depth;
+        output.Add(node);
+        if (children.TryGetValue(node.Pid, out var kids))
+        {
+            foreach (var k in kids.OrderByDescending(x => x.RamMb))
+                TraverseTree(k, depth + 1, children, visited, output);
+        }
+    }
+
+    private void ToggleInspectorEfficiencyMode(bool enable)
+    {
+        if (InspectedProcess == null) return;
+        if (_optimizerService.SetProcessEfficiencyMode(InspectedProcess.Pid, InspectedProcess.Name, enable, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    public void RunCleanMemoryRegions()
+    {
+        _ = Task.Run(() =>
+        {
+            var res = _optimizerService.CleanMemoryRegions(Config.CleanMask);
+            double freedMb = Math.Round(res.FreedBytes / (1024.0 * 1024.0), 1);
+            global::System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                Log("MEMORY", $"6-Region Clean ({res.StepsSucceeded} steps): Freed {freedMb:F1} MB, Combined {res.PagesCombined} pages."));
+        });
     }
 }

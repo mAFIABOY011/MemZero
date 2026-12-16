@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -13,6 +14,11 @@ public class StartupSentinelService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string WowRunKeyPath = @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupApprovedRunPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    private const string StartupApprovedRun32Path = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
+    private const string StartupApprovedFolderPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+
+    private static readonly ConcurrentDictionary<string, (string Badge, bool IsMs)> _sigCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConfigService _configService;
 
     public StartupSentinelService(ConfigService configService)
@@ -24,57 +30,87 @@ public class StartupSentinelService
     {
         var items = new List<StartupItem>();
         var runningProcesses = SnapshotRunningProcesses();
+        var journal = StartupApprovedCodec.LoadJournal();
 
-        ScanRegistryKey(Registry.CurrentUser, RunKeyPath, StartupSourceType.RegistryHKCU, "HKCU\\Run", items, runningProcesses);
-        ScanRegistryKey(Registry.LocalMachine, RunKeyPath, StartupSourceType.RegistryHKLM, "HKLM\\Run", items, runningProcesses);
-        ScanRegistryKey(Registry.LocalMachine, WowRunKeyPath, StartupSourceType.RegistryHKLM32, "HKLM\\WOW6432\\Run", items, runningProcesses);
+        ScanRegistryKey(RegistryHive.CurrentUser, RegistryView.Default, RunKeyPath, StartupApprovedRunPath, StartupSourceType.RegistryHKCU, "HKCU\\Run", items, runningProcesses, journal);
+        ScanRegistryKey(RegistryHive.LocalMachine, RegistryView.Registry64, RunKeyPath, StartupApprovedRunPath, StartupSourceType.RegistryHKLM, "HKLM\\Run", items, runningProcesses, journal);
+        ScanRegistryKey(RegistryHive.LocalMachine, RegistryView.Registry64, WowRunKeyPath, StartupApprovedRun32Path, StartupSourceType.RegistryHKLM32, "HKLM\\WOW6432\\Run", items, runningProcesses, journal);
 
-        ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), StartupSourceType.StartupFolderUser, "User Startup Folder", items, runningProcesses);
-        ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), StartupSourceType.StartupFolderCommon, "Common Startup Folder", items, runningProcesses);
+        ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), RegistryHive.CurrentUser, StartupSourceType.StartupFolderUser, "User Startup Folder", items, runningProcesses, journal);
+        ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), RegistryHive.LocalMachine, StartupSourceType.StartupFolderCommon, "Common Startup Folder", items, runningProcesses, journal);
 
-        ScanScheduledTasks(items, runningProcesses);
+        ScanScheduledTasks(items, runningProcesses, journal);
 
         return items;
     }
 
-    private const string StartupApprovedRunPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-
-    public static bool ReadStartupApprovedEnabled(RegistryHive hive, string name)
+    public static bool ReadStartupApprovedEnabled(RegistryHive hive, string name, string subKeyPath = StartupApprovedRunPath)
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
-            using var key = baseKey.OpenSubKey(StartupApprovedRunPath, false);
-            if (key?.GetValue(name) is byte[] bytes && bytes.Length >= 1)
-                return bytes[0] == 0x02;
+            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+            using var key = baseKey.OpenSubKey(subKeyPath, false);
+            var raw = key?.GetValue(name) as byte[];
+            var (state, _) = StartupApprovedCodec.Decode(raw);
+            return state != StartupApprovalState.Disabled;
         }
         catch { }
         return true;
     }
 
-    public static void SetStartupApprovedEnabled(RegistryHive hive, string name, bool enable)
+    public static byte[]? ReadStartupApprovedRaw(RegistryHive hive, string name, string subKeyPath)
     {
-        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
-        using var key = baseKey.CreateSubKey(StartupApprovedRunPath, true);
-        byte[] data = new byte[12];
-        data[0] = enable ? (byte)0x02 : (byte)0x03;
-        key?.SetValue(name, data, RegistryValueKind.Binary);
+        try
+        {
+            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+            using var key = baseKey.OpenSubKey(subKeyPath, false);
+            return key?.GetValue(name) as byte[];
+        }
+        catch { return null; }
     }
+
+    public static void SetStartupApprovedBlob(RegistryHive hive, string subKeyPath, string name, byte[] blob)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+        using var key = baseKey.CreateSubKey(subKeyPath, true);
+        key?.SetValue(name, blob, RegistryValueKind.Binary);
+    }
+
+    private static string GetJournalKey(StartupItem item) => $"{item.SourceType}:{item.Name}";
+
+    private static (RegistryHive Hive, string ApprovedSubKey)? GetApprovedLocation(StartupSourceType sourceType) => sourceType switch
+    {
+        StartupSourceType.RegistryHKCU => (RegistryHive.CurrentUser, StartupApprovedRunPath),
+        StartupSourceType.RegistryHKLM => (RegistryHive.LocalMachine, StartupApprovedRunPath),
+        StartupSourceType.RegistryHKLM32 => (RegistryHive.LocalMachine, StartupApprovedRun32Path),
+        StartupSourceType.StartupFolderUser => (RegistryHive.CurrentUser, StartupApprovedFolderPath),
+        StartupSourceType.StartupFolderCommon => (RegistryHive.LocalMachine, StartupApprovedFolderPath),
+        _ => null
+    };
 
     public (bool Success, string Message) DisableAndTerminate(StartupItem item)
     {
-        if (item.SourceType is StartupSourceType.RegistryHKCU or StartupSourceType.RegistryHKLM)
+        string jKey = GetJournalKey(item);
+        bool nextEnable = !item.IsStartupEnabled;
+
+        var loc = GetApprovedLocation(item.SourceType);
+        if (loc.HasValue)
         {
-            var hive = item.SourceType == StartupSourceType.RegistryHKCU ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
-            bool nextEnable = !item.IsStartupEnabled;
+            var (hive, subKey) = loc.Value;
             try
             {
-                SetStartupApprovedEnabled(hive, item.Name, nextEnable);
+                byte[]? prior = ReadStartupApprovedRaw(hive, item.Name, subKey);
+                StartupApprovedCodec.SnapshotPriorBlob(jKey, item.SourceLabel, prior);
+
+                byte[] nextBlob = StartupApprovedCodec.Encode(nextEnable);
+                SetStartupApprovedBlob(hive, subKey, item.Name, nextBlob);
                 item.IsStartupEnabled = nextEnable;
-                int terminatedCount = nextEnable ? 0 : TerminateMatchingProcess(item.ExecutablePath);
+                item.HasJournalSnapshot = true;
+
+                int killed = nextEnable ? 0 : TerminateMatchingProcess(item.ExecutablePath);
                 return (true, nextEnable
-                    ? $"Re-enabled '{item.Name}' via StartupApproved."
-                    : $"Disabled '{item.Name}' via StartupApproved and terminated {terminatedCount} active process(es).");
+                    ? $"Re-enabled '{item.Name}' ({item.SourceLabel}) via StartupApproved."
+                    : $"Disabled '{item.Name}' ({item.SourceLabel}) via StartupApproved and terminated {killed} active process(es).");
             }
             catch (Exception ex)
             {
@@ -82,53 +118,154 @@ public class StartupSentinelService
             }
         }
 
-        bool entryRemoved = false;
+        if (item.SourceType == StartupSourceType.ScheduledTask)
+        {
+            try
+            {
+                StartupApprovedCodec.SnapshotPriorTaskState(jKey, item.SourceLabel, item.IsStartupEnabled);
+                bool verified = SetScheduledTaskEnabled(item.Name, nextEnable);
+                if (!verified)
+                    return (false, $"Scheduled task '{item.Name}' read-back verification failed.");
+
+                item.IsStartupEnabled = nextEnable;
+                item.HasJournalSnapshot = true;
+                int killed = nextEnable ? 0 : TerminateMatchingProcess(item.ExecutablePath);
+                return (true, nextEnable
+                    ? $"Re-enabled Scheduled Task '{item.Name}'."
+                    : $"Disabled Scheduled Task '{item.Name}' and terminated {killed} active process(es).");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Scheduled Task toggle failed for '{item.Name}': {ex.Message}");
+            }
+        }
+
+        return (false, $"Unsupported startup scope for '{item.Name}'.");
+    }
+
+    public (bool Success, string Message) RestorePriorState(StartupItem item)
+    {
+        string jKey = GetJournalKey(item);
+        if (!StartupApprovedCodec.TryPopJournalEntry(jKey, out var entry) || entry == null)
+            return (false, $"No saved journal snapshot for '{item.Name}'.");
 
         try
         {
-            switch (item.SourceType)
+            var loc = GetApprovedLocation(item.SourceType);
+            if (loc.HasValue)
             {
-                case StartupSourceType.RegistryHKCU:
-                    using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true))
-                        key?.DeleteValue(item.Name, throwOnMissingValue: false);
-                    entryRemoved = true;
-                    break;
+                var (hive, subKey) = loc.Value;
+                if (string.IsNullOrEmpty(entry.PriorBlobBase64))
+                {
+                    using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+                    using var key = baseKey.OpenSubKey(subKey, true);
+                    key?.DeleteValue(item.Name, throwOnMissingValue: false);
+                    item.IsStartupEnabled = true;
+                }
+                else
+                {
+                    byte[] raw = Convert.FromBase64String(entry.PriorBlobBase64);
+                    SetStartupApprovedBlob(hive, subKey, item.Name, raw);
+                    var (state, _) = StartupApprovedCodec.Decode(raw);
+                    item.IsStartupEnabled = state != StartupApprovalState.Disabled;
+                }
+                item.HasJournalSnapshot = false;
+                return (true, $"Restored verbatim prior StartupApproved state for '{item.Name}'.");
+            }
 
-                case StartupSourceType.RegistryHKLM:
-                    using (var key = Registry.LocalMachine.OpenSubKey(RunKeyPath, writable: true))
-                        key?.DeleteValue(item.Name, throwOnMissingValue: false);
-                    entryRemoved = true;
-                    break;
-
-                case StartupSourceType.RegistryHKLM32:
-                    using (var key = Registry.LocalMachine.OpenSubKey(WowRunKeyPath, writable: true))
-                        key?.DeleteValue(item.Name, throwOnMissingValue: false);
-                    entryRemoved = true;
-                    break;
-
-                case StartupSourceType.StartupFolderUser:
-                case StartupSourceType.StartupFolderCommon:
-                    DeleteStartupFileSafely(item.Command, item.SourceType);
-                    entryRemoved = true;
-                    break;
-
-                case StartupSourceType.ScheduledTask:
-                    DisableScheduledTask(item.Name);
-                    entryRemoved = true;
-                    break;
+            if (item.SourceType == StartupSourceType.ScheduledTask && entry.PriorTaskEnabled.HasValue)
+            {
+                bool ok = SetScheduledTaskEnabled(item.Name, entry.PriorTaskEnabled.Value);
+                if (ok) item.IsStartupEnabled = entry.PriorTaskEnabled.Value;
+                item.HasJournalSnapshot = false;
+                return (ok, ok ? $"Restored Scheduled Task '{item.Name}'." : $"Failed restoring '{item.Name}'.");
             }
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to remove startup entry {item.Name}: {ex.Message}");
+            return (false, $"Undo failed for '{item.Name}': {ex.Message}");
         }
 
-        int killed = TerminateMatchingProcess(item.ExecutablePath);
+        return (false, $"Unable to restore '{item.Name}'.");
+    }
 
-        string details = entryRemoved
-            ? $"Disabled '{item.Name}' ({item.SourceLabel}) and terminated {killed} active process(es)."
-            : $"Could not remove '{item.Name}'.";
-        return (entryRemoved, details);
+    public static async Task VerifyStartupSignaturesAsync(IEnumerable<StartupItem> items, CancellationToken ct)
+    {
+        var snapshot = items.ToList();
+        await Task.Run(() =>
+        {
+            foreach (var item in snapshot)
+            {
+                if (ct.IsCancellationRequested) break;
+                string path = item.ExecutablePath;
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    item.SignatureBadge = "Unresolved";
+                    continue;
+                }
+
+                if (IsMissingOnFixedLocalDrive(path))
+                {
+                    item.IsMissingTarget = true;
+                    item.IsMicrosoftSigned = false;
+                    item.SignatureBadge = "Missing Target";
+                    continue;
+                }
+
+                if (!File.Exists(path))
+                {
+                    item.SignatureBadge = "Unresolved";
+                    continue;
+                }
+
+                if (_sigCache.TryGetValue(path, out var cached))
+                {
+                    item.SignatureBadge = cached.Badge;
+                    item.IsMicrosoftSigned = cached.IsMs;
+                    continue;
+                }
+
+                SignatureStatus trust = TelemetryService.VerifyExecutableTrust(path);
+                bool isVerified = trust is SignatureStatus.ValidEmbedded or SignatureStatus.ValidCatalog;
+                bool isMs = false;
+                if (isVerified)
+                {
+                    try
+                    {
+                        var fvi = FileVersionInfo.GetVersionInfo(path);
+                        if (!string.IsNullOrEmpty(fvi.CompanyName) &&
+                            fvi.CompanyName.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isMs = true;
+                        }
+                    }
+                    catch { }
+                }
+
+                string badge = isMs ? "Microsoft Signed" : (isVerified ? trust.ToString() : "Unsigned");
+                _sigCache[path] = (badge, isMs);
+                item.SignatureBadge = badge;
+                item.IsMicrosoftSigned = isMs;
+            }
+        }, ct);
+    }
+
+    public static bool IsMissingOnFixedLocalDrive(string path)
+    {
+        try
+        {
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) || !Path.IsPathRooted(path))
+                return false;
+            string? root = Path.GetPathRoot(path);
+            if (string.IsNullOrEmpty(root)) return false;
+            var di = new DriveInfo(root);
+            if (di.DriveType != DriveType.Fixed) return false;
+            return !File.Exists(path);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private int TerminateMatchingProcess(string executablePath)
@@ -167,38 +304,21 @@ public class StartupSentinelService
         return killed;
     }
 
-    private static void DeleteStartupFileSafely(string filePath, StartupSourceType sourceType)
-    {
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
-
-        string expectedRoot = sourceType == StartupSourceType.StartupFolderUser
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs\Startup")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs\Startup");
-
-        string fullRoot = Path.GetFullPath(expectedRoot);
-        string fullTarget = Path.GetFullPath(filePath);
-
-        if (!fullTarget.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("Startup file path escapes expected Startup directory.");
-
-        if ((File.GetAttributes(fullRoot) & FileAttributes.ReparsePoint) != 0 ||
-            (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
-            throw new UnauthorizedAccessException("Refusing to delete through a reparse point.");
-
-        File.Delete(fullTarget);
-    }
-
     private static void ScanRegistryKey(
-        RegistryKey root,
+        RegistryHive hive,
+        RegistryView view,
         string subKeyPath,
+        string approvedSubKeyPath,
         StartupSourceType sourceType,
         string label,
         List<StartupItem> items,
-        Dictionary<string, int> runningProcesses)
+        Dictionary<string, int> runningProcesses,
+        Dictionary<string, StartupJournalEntry> journal)
     {
         try
         {
-            using var key = root.OpenSubKey(subKeyPath, writable: false);
+            using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+            using var key = baseKey.OpenSubKey(subKeyPath, writable: false);
             if (key == null) return;
 
             foreach (string valueName in key.GetValueNames())
@@ -208,13 +328,7 @@ public class StartupSentinelService
 
                 string exePath = ExtractExecutablePath(cmd);
                 int? pid = FindMatchingPid(exePath, runningProcesses);
-
-                bool approvedEnabled = sourceType switch
-                {
-                    StartupSourceType.RegistryHKCU => ReadStartupApprovedEnabled(RegistryHive.CurrentUser, valueName),
-                    StartupSourceType.RegistryHKLM => ReadStartupApprovedEnabled(RegistryHive.LocalMachine, valueName),
-                    _ => true
-                };
+                bool approvedEnabled = ReadStartupApprovedEnabled(hive, valueName, approvedSubKeyPath);
 
                 items.Add(new StartupItem
                 {
@@ -225,6 +339,7 @@ public class StartupSentinelService
                     SourceLabel = label,
                     IsRunning = pid.HasValue,
                     IsStartupEnabled = approvedEnabled,
+                    HasJournalSnapshot = journal.ContainsKey($"{sourceType}:{valueName}"),
                     ActivePid = pid
                 });
             }
@@ -234,10 +349,12 @@ public class StartupSentinelService
 
     private static void ScanStartupFolder(
         string folderPath,
+        RegistryHive hive,
         StartupSourceType sourceType,
         string label,
         List<StartupItem> items,
-        Dictionary<string, int> runningProcesses)
+        Dictionary<string, int> runningProcesses,
+        Dictionary<string, StartupJournalEntry> journal)
     {
         try
         {
@@ -245,16 +362,20 @@ public class StartupSentinelService
             foreach (string file in Directory.GetFiles(folderPath))
             {
                 if (file.EndsWith("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                string name = Path.GetFileName(file);
                 int? pid = FindMatchingPid(file, runningProcesses);
+                bool approvedEnabled = ReadStartupApprovedEnabled(hive, name, StartupApprovedFolderPath);
 
                 items.Add(new StartupItem
                 {
-                    Name = Path.GetFileName(file),
+                    Name = name,
                     Command = file,
                     ExecutablePath = file,
                     SourceType = sourceType,
                     SourceLabel = label,
                     IsRunning = pid.HasValue,
+                    IsStartupEnabled = approvedEnabled,
+                    HasJournalSnapshot = journal.ContainsKey($"{sourceType}:{name}"),
                     ActivePid = pid
                 });
             }
@@ -262,7 +383,10 @@ public class StartupSentinelService
         catch { }
     }
 
-    private static void ScanScheduledTasks(List<StartupItem> items, Dictionary<string, int> runningProcesses)
+    private static void ScanScheduledTasks(
+        List<StartupItem> items,
+        Dictionary<string, int> runningProcesses,
+        Dictionary<string, StartupJournalEntry> journal)
     {
         dynamic? service = null;
         dynamic? rootFolder = null;
@@ -274,7 +398,7 @@ public class StartupSentinelService
             service = Activator.CreateInstance(type)!;
             service.Connect();
             rootFolder = service.GetFolder("\\");
-            EnumerateTaskFolder(rootFolder, items, runningProcesses);
+            EnumerateTaskFolder(rootFolder, items, runningProcesses, journal);
         }
         catch { }
         finally
@@ -284,7 +408,11 @@ public class StartupSentinelService
         }
     }
 
-    private static void EnumerateTaskFolder(dynamic folder, List<StartupItem> items, Dictionary<string, int> runningProcesses)
+    private static void EnumerateTaskFolder(
+        dynamic folder,
+        List<StartupItem> items,
+        Dictionary<string, int> runningProcesses,
+        Dictionary<string, StartupJournalEntry> journal)
     {
         dynamic? tasks = null;
         dynamic? subFolders = null;
@@ -299,20 +427,24 @@ public class StartupSentinelService
             {
                 try
                 {
-                    if (!(bool)task.Enabled) continue;
                     string xml = task.Xml;
+                    if (!HasLogonOrBootTrigger(xml)) continue;
                     string exePath = ExtractCommandFromTaskXml(xml);
                     if (string.IsNullOrWhiteSpace(exePath)) continue;
 
+                    bool enabled = (bool)task.Enabled;
+                    string taskPath = task.Path;
                     int? pid = FindMatchingPid(exePath, runningProcesses);
                     items.Add(new StartupItem
                     {
-                        Name = task.Path,
+                        Name = taskPath,
                         Command = exePath,
                         ExecutablePath = exePath,
                         SourceType = StartupSourceType.ScheduledTask,
                         SourceLabel = "Scheduled Task",
                         IsRunning = pid.HasValue,
+                        IsStartupEnabled = enabled,
+                        HasJournalSnapshot = journal.ContainsKey($"{StartupSourceType.ScheduledTask}:{taskPath}"),
                         ActivePid = pid
                     });
                 }
@@ -328,7 +460,7 @@ public class StartupSentinelService
             {
                 try
                 {
-                    EnumerateTaskFolder(sub, items, runningProcesses);
+                    EnumerateTaskFolder(sub, items, runningProcesses, journal);
                 }
                 finally
                 {
@@ -344,7 +476,23 @@ public class StartupSentinelService
         }
     }
 
-    private static void DisableScheduledTask(string taskPath)
+    private static bool HasLogonOrBootTrigger(string xml)
+    {
+        try
+        {
+            using var sr = new StringReader(xml);
+            using var xr = XmlReader.Create(sr, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null
+            });
+            var doc = XDocument.Load(xr);
+            return doc.Descendants().Any(e => e.Name.LocalName is "LogonTrigger" or "BootTrigger");
+        }
+        catch { return false; }
+    }
+
+    private static bool SetScheduledTaskEnabled(string taskPath, bool enable)
     {
         dynamic? service = null;
         dynamic? rootFolder = null;
@@ -352,7 +500,7 @@ public class StartupSentinelService
         try
         {
             Type? type = Type.GetTypeFromProgID("Schedule.Service");
-            if (type == null) return;
+            if (type == null) return false;
 
             service = Activator.CreateInstance(type)!;
             service.Connect();
@@ -360,7 +508,8 @@ public class StartupSentinelService
 
             string normalized = taskPath.TrimStart('\\');
             task = rootFolder.GetTask(normalized);
-            task.Enabled = false;
+            task.Enabled = enable;
+            return (bool)task.Enabled == enable;
         }
         finally
         {

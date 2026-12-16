@@ -41,12 +41,37 @@ public class StorageAnalyzerService
         _ => "#475569"
     };
 
+    public string LastScanEngine { get; private set; } = "Standard Walk";
+    public double LastScanElapsedMs { get; private set; }
+
     public async Task<(StorageNode Root, List<ExtensionStat> Extensions)> ScanDirectoryAsync(
         string rootPath,
         IProgress<ScanProgress>? progress,
         CancellationToken ct)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         string normalizedRoot = Path.GetFullPath(rootPath);
+
+        if (IsLocalNtfsDriveRoot(normalizedRoot))
+        {
+            var mftResult = await Task.Run(() =>
+            {
+                var scanner = new NtfsMftScanner();
+                return scanner.TryScanVolume(normalizedRoot, progress, ct);
+            }, ct);
+
+            if (mftResult.HasValue)
+            {
+                var (mftRoot, mftExts) = mftResult.Value;
+                ComputePercentagesAndSort(mftRoot);
+                mftRoot.PercentOfParent = 100.0;
+                mftRoot.IsExpanded = true;
+                LastScanEngine = "NTFS $MFT";
+                LastScanElapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
+                return (mftRoot, mftExts);
+            }
+        }
+
         long filesScanned = 0;
         long foldersScanned = 0;
         long totalBytes = 0;
@@ -75,7 +100,25 @@ public class StorageAnalyzerService
             .Take(100)
             .ToList();
 
+        LastScanEngine = "Standard Walk";
+        LastScanElapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
         return (rootNode, extensions);
+    }
+
+    private static bool IsLocalNtfsDriveRoot(string normalizedRoot)
+    {
+        try
+        {
+            if (normalizedRoot.Length != 3 || normalizedRoot[1] != ':' || normalizedRoot[2] != Path.DirectorySeparatorChar)
+                return false;
+            var di = new DriveInfo(normalizedRoot);
+            return di.DriveType == DriveType.Fixed &&
+                   string.Equals(di.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static StorageNode ScanRecursive(
@@ -366,25 +409,12 @@ public class StorageAnalyzerService
         return empty;
     }
 
-    public static List<DuplicateFileGroup> FindDuplicates(StorageNode root, long minBytes = 1024 * 1024)
-    {
-        var files = new List<StorageNode>();
-        CollectFiles(root, files);
-
-        var result = new List<DuplicateFileGroup>();
-        var sizeGroups = files.Where(f => f.SizeBytes >= minBytes).GroupBy(f => f.SizeBytes).Where(g => g.Count() > 1);
-        foreach (var sg in sizeGroups)
-        {
-            var quickGroups = sg.GroupBy(f => ComputeQuickHeadTailHash(f.FullPath, sg.Key)).Where(g => g.Key != null && g.Count() > 1);
-            foreach (var qg in quickGroups)
-            {
-                var fullGroups = qg.GroupBy(f => ComputeFullSha256(f.FullPath)).Where(g => g.Key != null && g.Count() > 1);
-                foreach (var fg in fullGroups)
-                    result.Add(new DuplicateFileGroup(fg.Key!, sg.Key, fg.Select(x => x.FullPath).ToList()));
-            }
-        }
-        return result.OrderByDescending(d => d.SizeBytes * (d.FilePaths.Count - 1)).ToList();
-    }
+    public static List<DuplicateFileGroup> FindDuplicates(
+        StorageNode root,
+        long minBytes = 1024 * 1024,
+        string? referenceFolder = null,
+        CancellationToken ct = default)
+        => DuplicateDeduplicator.FindDuplicates(root, minBytes, referenceFolder, ct);
 
     public static void ExportCsv(StorageNode root, string csvPath)
     {
@@ -432,37 +462,5 @@ public class StorageAnalyzerService
         if (node.Children.Count == 0 && node.FileCount == 0 && node.Parent != null)
             acc.Add(node);
         foreach (var c in node.Children) CollectEmptyFolders(c, acc);
-    }
-
-    private static string? ComputeQuickHeadTailHash(string path, long size)
-    {
-        try
-        {
-            using var fs = new FileStream(ToExtendedPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sha = SHA256.Create();
-            byte[] buf = new byte[Math.Min(65536, size)];
-            int readHead = fs.Read(buf, 0, buf.Length);
-            sha.TransformBlock(buf, 0, readHead, null, 0);
-            if (size > 65536)
-            {
-                fs.Seek(-65536, SeekOrigin.End);
-                int readTail = fs.Read(buf, 0, 65536);
-                sha.TransformBlock(buf, 0, readTail, null, 0);
-            }
-            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return Convert.ToHexString(sha.Hash!);
-        }
-        catch { return null; }
-    }
-
-    private static string? ComputeFullSha256(string path)
-    {
-        try
-        {
-            using var fs = new FileStream(ToExtendedPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sha = SHA256.Create();
-            return Convert.ToHexString(sha.ComputeHash(fs));
-        }
-        catch { return null; }
     }
 }

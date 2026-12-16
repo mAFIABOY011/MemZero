@@ -34,6 +34,11 @@ public class SystemMetrics : ObservableObject
     private double _modifiedRamGb;
     private double _usedVramGb;
     private double _totalVramGb;
+    private string _memoryPressure = "Healthy";
+    private string _memoryPressureColor = "#30D158";
+    private string _gpuAdapterName = "Scanning DXGI...";
+    private double _gpuWddmBudgetGb;
+    private double _gpuHardwareDedicatedGb;
 
     public double TotalRamGb { get => _totalRamGb; set => SetProperty(ref _totalRamGb, value); }
     public double UsedRamGb { get => _usedRamGb; set => SetProperty(ref _usedRamGb, value); }
@@ -48,6 +53,11 @@ public class SystemMetrics : ObservableObject
     public double ModifiedRamGb { get => _modifiedRamGb; set => SetProperty(ref _modifiedRamGb, value); }
     public double UsedVramGb { get => _usedVramGb; set => SetProperty(ref _usedVramGb, value); }
     public double TotalVramGb { get => _totalVramGb; set => SetProperty(ref _totalVramGb, value); }
+    public string MemoryPressure { get => _memoryPressure; set => SetProperty(ref _memoryPressure, value); }
+    public string MemoryPressureColor { get => _memoryPressureColor; set => SetProperty(ref _memoryPressureColor, value); }
+    public string GpuAdapterName { get => _gpuAdapterName; set => SetProperty(ref _gpuAdapterName, value); }
+    public double GpuWddmBudgetGb { get => _gpuWddmBudgetGb; set => SetProperty(ref _gpuWddmBudgetGb, value); }
+    public double GpuHardwareDedicatedGb { get => _gpuHardwareDedicatedGb; set => SetProperty(ref _gpuHardwareDedicatedGb, value); }
 }
 
 public class ProcessMetric : ObservableObject
@@ -67,10 +77,21 @@ public class ProcessMetric : ObservableObject
     private double _sharedVramMb;
     private int _instanceCount = 1;
     private string? _imagePath;
+    private long _createTime;
+    private int _parentPid;
+    private uint _handleCount;
+    private int _treeDepth;
+    private bool _isEcoQos;
     public bool IsLeakWarning { get => _isLeakWarning; set { if (SetProperty(ref _isLeakWarning, value)) OnPropertyChanged(nameof(GpuStatusLabel)); } }
     public int TcpUdpCount { get => _tcpUdpCount; set => SetProperty(ref _tcpUdpCount, value); }
     public int InstanceCount { get => _instanceCount; set => SetProperty(ref _instanceCount, value); }
     public string? ImagePath { get => _imagePath; set => SetProperty(ref _imagePath, value); }
+    public long CreateTime { get => _createTime; set => SetProperty(ref _createTime, value); }
+    public int ParentPid { get => _parentPid; set => SetProperty(ref _parentPid, value); }
+    public uint HandleCount { get => _handleCount; set => SetProperty(ref _handleCount, value); }
+    public int TreeDepth { get => _treeDepth; set { if (SetProperty(ref _treeDepth, value)) OnPropertyChanged(nameof(TreeDisplayName)); } }
+    public bool IsEcoQos { get => _isEcoQos; set => SetProperty(ref _isEcoQos, value); }
+    public string TreeDisplayName => TreeDepth > 0 ? $"{new string(' ', TreeDepth * 2)}└─ {Name}" : Name;
     public double DedicatedVramMb { get => _dedicatedVramMb; set { if (SetProperty(ref _dedicatedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
     public double SharedVramMb { get => _sharedVramMb; set { if (SetProperty(ref _sharedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
     public double TotalVramMb => Math.Round(_dedicatedVramMb + _sharedVramMb, 1);
@@ -125,6 +146,10 @@ public class StartupItem : ObservableObject
     private bool _isRunning;
     private bool _isStartupEnabled = true;
     private int? _activePid;
+    private string _signatureBadge = "Checking...";
+    private bool _isMicrosoftSigned;
+    private bool _isMissingTarget;
+    private bool _hasJournalSnapshot;
 
     public bool IsStartupEnabled
     {
@@ -153,6 +178,10 @@ public class StartupItem : ObservableObject
     }
     public int? ActivePid { get => _activePid; set => SetProperty(ref _activePid, value); }
     public string StatusText => IsRunning ? $"Running (PID {ActivePid})" : "Stopped";
+    public string SignatureBadge { get => _signatureBadge; set => SetProperty(ref _signatureBadge, value); }
+    public bool IsMicrosoftSigned { get => _isMicrosoftSigned; set => SetProperty(ref _isMicrosoftSigned, value); }
+    public bool IsMissingTarget { get => _isMissingTarget; set => SetProperty(ref _isMissingTarget, value); }
+    public bool HasJournalSnapshot { get => _hasJournalSnapshot; set => SetProperty(ref _hasJournalSnapshot, value); }
 }
 
 public class DebloatFeature : ObservableObject
@@ -185,6 +214,38 @@ public class AppConfig
     public bool UseLiveRamTrayIcon { get; set; } = true;
     public bool IsBasicMode { get; set; } = false;
     public bool StartWithWindows { get; set; } = false;
+    public bool IslcEnabled { get; set; } = false;
+    public long IslcMinStandbyMb { get; set; } = 1024;
+    public long IslcMaxFreeRamMb { get; set; } = 3500;
+    public int IslcCooldownSeconds { get; set; } = 30;
+    public bool ResponsivenessGovernorEnabled { get; set; } = false;
+    public bool GovernorEcoQosEscalation { get; set; } = false;
+    public MemoryCleanMask CleanMask { get; set; } = MemoryCleanMask.DefaultSafe;
+}
+
+[Flags]
+public enum MemoryCleanMask
+{
+    None = 0,
+    SystemFileCache = 1 << 0,
+    WorkingSets = 1 << 1,
+    ModifiedPageList = 1 << 2,
+    StandbyPriority0 = 1 << 3,
+    FullStandbyList = 1 << 4,
+    RegistryCache = 1 << 5,
+    CombineMemoryPages = 1 << 6,
+    DefaultSafe = SystemFileCache | WorkingSets | StandbyPriority0 | RegistryCache | CombineMemoryPages
+}
+
+public sealed record MemoryCleanResult(long FreedBytes, ulong PagesCombined, int StepsSucceeded);
+
+public enum SignatureStatus
+{
+    Missing,
+    ValidEmbedded,
+    ValidCatalog,
+    Unsigned,
+    InvalidOrUntrusted
 }
 
 public sealed record SparklineSample(DateTime Timestamp, double Value, string TopConsumer);
@@ -202,6 +263,8 @@ public sealed class ProcessInspectorInfo
     public int IoPriority { get; init; } = 2;
     public bool IsProtected { get; init; }
 }
+
+public sealed record CommandPaletteItem(string Title, string Subtitle, System.Windows.Input.ICommand Command, object? Parameter);
 
 public record RegistryBackupValue(int Kind, int? DwordValue, string? StringValue);
 
