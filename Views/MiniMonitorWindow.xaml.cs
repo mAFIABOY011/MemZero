@@ -1,5 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
+using MemZero.Native;
 
 namespace MemZero.Views;
 
@@ -11,6 +14,41 @@ public partial class MiniMonitorWindow : Window
         DataContext = dataContext;
         Left = SystemParameters.WorkArea.Right - Width - 18;
         Top = SystemParameters.WorkArea.Bottom - Height - 18;
+        Loaded += (_, _) => EnableAcrylicGlass();
+    }
+
+    private void EnableAcrylicGlass()
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            var accent = new Win32Api.ACCENT_POLICY
+            {
+                AccentState = Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                AccentFlags = 2,
+                GradientColor = 0xAA0C121E
+            };
+            int size = Marshal.SizeOf(accent);
+            IntPtr ptr = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(accent, ptr, false);
+                var data = new Win32Api.WINDOWCOMPOSITIONATTRIBDATA
+                {
+                    Attribute = Win32Api.WCA_ACCENT_POLICY,
+                    Data = ptr,
+                    SizeOfData = size
+                };
+                Win32Api.SetWindowCompositionAttribute(hwnd, ref data);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+        }
+        catch { }
     }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

@@ -24,10 +24,10 @@ public class CushionTreemapControl : FrameworkElement
 
     static CushionTreemapControl()
     {
-        BgBrush = new SolidColorBrush(Color.FromRgb(15, 17, 23));
+        BgBrush = new SolidColorBrush(Color.FromArgb(204, 12, 18, 30));
         BgBrush.Freeze();
 
-        DefaultBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(140, 10, 12, 18)), 0.7);
+        DefaultBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(80, 56, 189, 248)), 0.75);
         DefaultBorderPen.Freeze();
 
         SelectedBorderPen = new Pen(Brushes.White, 1.8);

@@ -1,15 +1,16 @@
 {
-  "timestamp": "2026-12-16T06:32:10.3944484Z",
+  "timestamp": "2026-12-16T10:11:11.4983068Z",
   "passed": true,
   "checks": {
     "ApiSelfTest": true,
     "TelemetryAndRamComposition": true,
     "PdhGpuVram": true,
     "FileLockService": true,
+    "LayoutGeometry": true,
     "MiniMonitorWindow": true
   },
   "bindingErrors": [],
   "exceptions": [],
-  "selfRamMb": 152.9,
-  "handleCount": 696
+  "selfRamMb": 152.6,
+  "handleCount": 700
 }

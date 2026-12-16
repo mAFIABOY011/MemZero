@@ -108,15 +108,19 @@ public partial class App : System.Windows.Application
             }
             try { File.Delete(tempLockFile); } catch { }
 
-            // 4. Capture 8 tabs + MiniMonitorWindow
+            // 4. Capture 8 tabs + MiniMonitorWindow over simulated wallpaper backdrop
+            _mainWindow!.SetAuditWallpaperBackdrop(true);
+            var geometryIssues = new List<string>();
             string[] tabs = ["Dashboard", "Processes", "GpuVram", "Storage", "Junk", "Startup", "Debloat", "Settings"];
             foreach (string tab in tabs)
             {
                 _viewModel.ActiveTab = tab;
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 await Task.Delay(180);
-                CaptureVisual(_mainWindow!, Path.Combine(auditDir, $"screen_{tab.ToLowerInvariant()}.png"));
+                CheckVisibleGeometry(_mainWindow, tab, geometryIssues);
+                CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_{tab.ToLowerInvariant()}.png"));
             }
+            checks["LayoutGeometry"] = geometryIssues.Count == 0;
 
             _viewModel.ToggleMiniMonitor();
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
@@ -158,6 +162,24 @@ public partial class App : System.Windows.Application
         PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingListener);
         _viewModel?.Dispose();
         Shutdown(allPassed ? 0 : 1);
+    }
+
+    private static void CheckVisibleGeometry(DependencyObject root, string tab, List<string> issues)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.IsVisible)
+            {
+                if (fe is System.Windows.Controls.Button or System.Windows.Controls.DataGrid)
+                {
+                    if (fe.ActualWidth < 1 || fe.ActualHeight < 1)
+                        issues.Add($"{tab}: {fe.GetType().Name} '{fe.Name}' has zero/negative size ({fe.ActualWidth}x{fe.ActualHeight})");
+                }
+                CheckVisibleGeometry(child, tab, issues);
+            }
+        }
     }
 
     private static void CaptureVisual(Visual target, string outPath)

@@ -58,16 +58,52 @@ public partial class MainWindow : Window
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
 
+            var margins = new Win32Api.MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
+            Win32Api.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
             int darkMode = 1;
             Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, Marshal.SizeOf<int>());
 
             int cornerPref = Win32Api.DWMWCP_ROUND;
             Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, Marshal.SizeOf<int>());
 
-            int backdropType = Win32Api.DWMSBT_MAINWINDOW;
-            Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, Marshal.SizeOf<int>());
+            int backdropType = Win32Api.DWMSBT_TRANSIENTWINDOW;
+            int hr = Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, Marshal.SizeOf<int>());
+
+            if (hr != 0)
+            {
+                var accent = new Win32Api.ACCENT_POLICY
+                {
+                    AccentState = Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    AccentFlags = 2,
+                    GradientColor = 0x990A0F1A
+                };
+                int size = Marshal.SizeOf(accent);
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    var data = new Win32Api.WINDOWCOMPOSITIONATTRIBDATA
+                    {
+                        Attribute = Win32Api.WCA_ACCENT_POLICY,
+                        Data = ptr,
+                        SizeOfData = size
+                    };
+                    Win32Api.SetWindowCompositionAttribute(hwnd, ref data);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
         }
         catch { }
+    }
+
+    public void SetAuditWallpaperBackdrop(bool enable)
+    {
+        if (AuditBackdropLayer != null)
+            AuditBackdropLayer.Visibility = enable ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
