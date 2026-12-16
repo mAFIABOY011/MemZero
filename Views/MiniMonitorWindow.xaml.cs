@@ -36,28 +36,37 @@ public partial class MiniMonitorWindow : Window
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
 
-            var accent = new Win32Api.ACCENT_POLICY
+            int darkMode = 1;
+            Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, Marshal.SizeOf<int>());
+
+            int cornerPref = Win32Api.DWMWCP_ROUND;
+            Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, Marshal.SizeOf<int>());
+
+            int backdrop = isBasic ? Win32Api.DWMSBT_NONE : Win32Api.DWMSBT_TRANSIENTWINDOW;
+            int hr = Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, Marshal.SizeOf<int>());
+
+            if (isBasic || hr != 0)
             {
-                AccentState = isBasic ? Win32Api.AccentState.ACCENT_DISABLED : Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                AccentFlags = 2,
-                GradientColor = isBasic ? 0u : 0xAA0C121E
-            };
-            int size = Marshal.SizeOf(accent);
-            IntPtr ptr = Marshal.AllocHGlobal(size);
-            try
-            {
-                Marshal.StructureToPtr(accent, ptr, false);
-                var data = new Win32Api.WINDOWCOMPOSITIONATTRIBDATA
+                var accent = new Win32Api.ACCENT_POLICY
                 {
-                    Attribute = Win32Api.WCA_ACCENT_POLICY,
-                    Data = ptr,
-                    SizeOfData = size
+                    AccentState = isBasic ? Win32Api.AccentState.ACCENT_DISABLED : Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    AccentFlags = 2,
+                    GradientColor = isBasic ? 0u : 0xB81C1C22
                 };
-                Win32Api.SetWindowCompositionAttribute(hwnd, ref data);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(ptr);
+                int size = Marshal.SizeOf(accent);
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    var data = new Win32Api.WINDOWCOMPOSITIONATTRIBDATA
+                    {
+                        Attribute = Win32Api.WCA_ACCENT_POLICY,
+                        Data = ptr,
+                        SizeOfData = size
+                    };
+                    Win32Api.SetWindowCompositionAttribute(hwnd, ref data);
+                }
+                finally { Marshal.FreeHGlobal(ptr); }
             }
         }
         catch { }

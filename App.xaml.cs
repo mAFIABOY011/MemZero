@@ -1,11 +1,7 @@
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
-using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -14,20 +10,14 @@ using MemZero.Models;
 using MemZero.Native;
 using MemZero.Services;
 using MemZero.ViewModels;
-using Color = System.Drawing.Color;
-using FontStyle = System.Drawing.FontStyle;
-using Forms = System.Windows.Forms;
 
 namespace MemZero;
 
 public partial class App : System.Windows.Application
 {
-    private Forms.NotifyIcon? _notifyIcon;
+    private NativeTrayIcon? _trayIcon;
     private MainViewModel? _viewModel;
     private MainWindow? _mainWindow;
-    private Icon? _static3dIcon;
-    private Icon? _dynamicTrayIcon;
-    private int _lastTrayPercent = -1;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -97,7 +87,8 @@ public partial class App : System.Windows.Application
             _viewModel!.SelfTestOutput = apiOut;
             checks["ApiSelfTest"] = apiOut.Contains("GetPerformanceInfo: OK") && apiOut.Contains("RmGetList/RestartManager: OK");
 
-            await Task.Delay(1200);
+            for (int i = 0; i < 20 && _viewModel.System.TotalRamGb <= 0; i++)
+                await Task.Delay(150);
             var s = _viewModel.System;
             checks["TelemetryAndRamComposition"] = s.TotalRamGb > 0 && (s.ActiveRamGb + s.StandbyRamGb + s.ModifiedRamGb + s.FreeRamGb) > 0;
 
@@ -108,8 +99,9 @@ public partial class App : System.Windows.Application
             foreach (string tab in tabs)
             {
                 _viewModel.ActiveTab = tab;
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
-                await Task.Delay(160);
+                await Task.Delay(180);
                 CheckVisibleGeometry(_mainWindow, $"Glass:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_glass_{tab.ToLowerInvariant()}.png"));
             }
@@ -131,8 +123,9 @@ public partial class App : System.Windows.Application
             foreach (string tab in tabs)
             {
                 _viewModel.ActiveTab = tab;
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-                await Task.Delay(140);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                await Task.Delay(160);
                 CheckVisibleGeometry(_mainWindow, $"Basic:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_basic_{tab.ToLowerInvariant()}.png"));
             }
@@ -273,17 +266,28 @@ public partial class App : System.Windows.Application
             var parsedProfile = debloatSvc.ParseProfileJson(exportedJson);
             checks["JunkStartupDebloatConfig"] = cats.Count >= 9 && preview != null && startupItems != null && debloatItems.Count >= 7 && parsedProfile?.Count == debloatItems.Count;
 
-            // Tray Icon GDI 10x Toggle
+            // Check 17: VistaPurgeAudit
+            string[] forbiddenKeys = ["AeroPrimaryFill", "AeroPrimaryHoverFill", "AeroSubtleFill", "AeroSubtleHoverFill", "DiagonalGlassSheen", "GlassInnerBloom"];
+            bool noVistaKeys = forbiddenKeys.All(k => !Resources.Contains(k));
+            bool opaqueContent = Resources["ContentCardBrush"] is SolidColorBrush cb && cb.Color.A == 255;
+            checks["VistaPurgeAudit"] = noVistaKeys && opaqueContent;
+
+            // Check 18: NativeTrayGdiZeroLeak (50 updates, delta <= 2, zero System.Windows.Forms)
             SetupTrayIcon();
-            UpdateTrayIcon(50, true);
+            _trayIcon!.UpdateRamIcon(50, true);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             uint gdiBefore = DiagnosticsService.GetSelfMetrics().GdiCount;
-            for (int i = 0; i < 10; i++)
-            {
-                UpdateTrayIcon(51 + i, true);
-                UpdateTrayIcon(51 + i, false);
-            }
+            for (int i = 0; i < 50; i++)
+                _trayIcon.UpdateRamIcon(30 + (i % 65), true);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             uint gdiAfter = DiagnosticsService.GetSelfMetrics().GdiCount;
-            checks["TrayIconNoGdiLeak"] = (gdiAfter <= gdiBefore + 2);
+            bool noWinForms = !AppDomain.CurrentDomain.GetAssemblies().Any(a =>
+                string.Equals(a.GetName().Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase));
+            checks["NativeTrayGdiZeroLeak"] = (gdiAfter <= gdiBefore + 2) && noWinForms;
+            _trayIcon.Dispose();
+            _trayIcon = null;
 
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
@@ -361,32 +365,13 @@ public partial class App : System.Windows.Application
 
     private void SetupTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Optimize Now", null, (_, _) => _viewModel?.RunQuickOptimize("System Tray"));
-        menu.Items.Add("Purge Standby List", null, (_, _) => _viewModel?.RunPurgeStandby());
-        menu.Items.Add("Toggle Mini Monitor", null, (_, _) => _viewModel?.ToggleMiniMonitor());
-        menu.Items.Add("Toggle Boost Mode", null, (_, _) => _viewModel?.ToggleBoostMode());
-        menu.Items.Add("Open Dashboard", null, (_, _) => ShowMainWindow());
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitApplication());
-
-        _static3dIcon = SystemIcons.Shield;
-        try
-        {
-            var iconStream = GetResourceStream(new Uri("pack://application:,,,/Assets/MemZero.ico"))?.Stream;
-            if (iconStream != null)
-                _static3dIcon = new Icon(iconStream);
-        }
-        catch { }
-
-        _notifyIcon = new Forms.NotifyIcon
-        {
-            Icon = _static3dIcon,
-            Visible = true,
-            Text = "MemZero v2.0 - Windows RAM & Storage Optimizer",
-            ContextMenuStrip = menu
-        };
-        _notifyIcon.DoubleClick += (_, _) => ShowMainWindow();
+        _trayIcon = new NativeTrayIcon("MemZero v4.0 - Apple Liquid Glass Optimizer");
+        _trayIcon.OptimizeClicked += () => _viewModel?.RunQuickOptimize("System Tray");
+        _trayIcon.PurgeStandbyClicked += () => _viewModel?.RunPurgeStandby();
+        _trayIcon.ToggleMiniMonitorClicked += () => _viewModel?.ToggleMiniMonitor();
+        _trayIcon.ToggleBoostClicked += () => _viewModel?.ToggleBoostMode();
+        _trayIcon.OpenDashboardClicked += ShowMainWindow;
+        _trayIcon.ExitClicked += ExitApplication;
     }
 
     private void ShowMainWindow()
@@ -400,70 +385,14 @@ public partial class App : System.Windows.Application
     public void ExitApplication()
     {
         _mainWindow?.ForceClose();
-
-        if (_notifyIcon != null)
-        {
-            _notifyIcon.Visible = false;
-            _notifyIcon.ContextMenuStrip?.Dispose();
-            _notifyIcon.Dispose();
-            _notifyIcon = null;
-        }
-        _dynamicTrayIcon?.Dispose();
-        _dynamicTrayIcon = null;
-
+        _trayIcon?.Dispose();
+        _trayIcon = null;
         _viewModel?.Dispose();
         Shutdown();
     }
 
     private void UpdateTrayIcon(int ramPercent, bool useLiveRamIcon)
     {
-        if (_notifyIcon == null) return;
-        if (!useLiveRamIcon)
-        {
-            if (_notifyIcon.Icon != _static3dIcon && _static3dIcon != null)
-                _notifyIcon.Icon = _static3dIcon;
-            _lastTrayPercent = -1;
-            return;
-        }
-
-        if (ramPercent == _lastTrayPercent && _dynamicTrayIcon != null) return;
-        _lastTrayPercent = ramPercent;
-
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Color.FromArgb(255, 15, 17, 23));
-
-            Color accent = ramPercent < 65
-                ? Color.FromArgb(255, 16, 185, 129)
-                : ramPercent < 85
-                    ? Color.FromArgb(255, 245, 158, 11)
-                    : Color.FromArgb(255, 244, 63, 94);
-
-            using var borderPen = new System.Drawing.Pen(accent, 2f);
-            g.DrawRectangle(borderPen, 1, 1, 29, 29);
-
-            string text = Math.Clamp(ramPercent, 0, 99).ToString();
-            using var font = new Font("Segoe UI", text.Length > 1 ? 14f : 16f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
-            using var brush = new SolidBrush(accent);
-            var size = g.MeasureString(text, font);
-            g.DrawString(text, font, brush, (32 - size.Width) / 2f, (32 - size.Height) / 2f);
-        }
-
-        IntPtr hIcon = bmp.GetHicon();
-        try
-        {
-            using var tempIcon = Icon.FromHandle(hIcon);
-            var cloned = (Icon)tempIcon.Clone();
-            _notifyIcon.Icon = cloned;
-            _dynamicTrayIcon?.Dispose();
-            _dynamicTrayIcon = cloned;
-        }
-        finally
-        {
-            Win32Api.DestroyIcon(hIcon);
-        }
+        _trayIcon?.UpdateRamIcon(ramPercent, useLiveRamIcon);
     }
 }

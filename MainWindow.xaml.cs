@@ -6,10 +6,11 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using MemZero.Controls;
 using MemZero.Models;
 using MemZero.Native;
-using MemZero.Services;
 using MemZero.ViewModels;
+using Microsoft.Win32;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace MemZero;
@@ -17,7 +18,7 @@ namespace MemZero;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
-    private readonly HotkeyService _hotkeyService;
+    private readonly Services.HotkeyService _hotkeyService;
     private bool _isExiting;
 
     public MainWindow(MainViewModel viewModel)
@@ -34,10 +35,11 @@ public partial class MainWindow : Window
         }
         catch { }
 
-        _hotkeyService = new HotkeyService(() => _viewModel.RunQuickOptimize("Global Hotkey Ctrl+Shift+M"));
+        _hotkeyService = new Services.HotkeyService(() => _viewModel.RunQuickOptimize("Global Hotkey Ctrl+Shift+M"));
 
         Loaded += (_, _) =>
         {
+            CheckSystemAccessibilityTransparency();
             ApplyRenderMode(_viewModel.IsBasicMode);
             if (!_hotkeyService.Register(this))
                 _viewModel.Log("HOTKEY", "Failed to register Ctrl+Shift+M (may be in use by another app).");
@@ -45,14 +47,45 @@ public partial class MainWindow : Window
 
         _viewModel.BasicModeChanged += isBasic => Dispatcher.Invoke(() => ApplyRenderMode(isBasic));
         IsVisibleChanged += (_, _) => _viewModel.SetTrayIdleSleep(!IsVisible);
-
-        TreemapControl.NodeDoubleClicked += node =>
-        {
-            if (node.IsDirectory)
-                _viewModel.CurrentTreemapRoot = node;
-        };
-
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+            source.AddHook(WndProc);
+        ApplyRenderMode(_viewModel.IsBasicMode);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if ((uint)msg == Win32Api.WM_SETTINGCHANGE)
+            CheckSystemAccessibilityTransparency();
+        return IntPtr.Zero;
+    }
+
+    private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SystemParameters.HighContrast))
+            CheckSystemAccessibilityTransparency();
+    }
+
+    private void CheckSystemAccessibilityTransparency()
+    {
+        try
+        {
+            bool transparencyDisabled = false;
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+            {
+                if (key?.GetValue("EnableTransparency") is int val && val == 0)
+                    transparencyDisabled = true;
+            }
+            if ((transparencyDisabled || SystemParameters.HighContrast) && !_viewModel.IsBasicMode)
+                _viewModel.IsBasicMode = true;
+        }
+        catch { }
     }
 
     public void ApplyRenderMode(bool isBasic)
@@ -62,8 +95,10 @@ public partial class MainWindow : Window
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
             {
+                // Set DWMWA_USE_IMMERSIVE_DARK_MODE (20) BEFORE DWMWA_SYSTEMBACKDROP_TYPE (38)
                 int darkMode = 1;
                 Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, Marshal.SizeOf<int>());
+
                 int cornerPref = Win32Api.DWMWCP_ROUND;
                 Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, Marshal.SizeOf<int>());
 
@@ -77,38 +112,29 @@ public partial class MainWindow : Window
                 {
                     var fullMargins = new Win32Api.MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
                     Win32Api.DwmExtendFrameIntoClientArea(hwnd, ref fullMargins);
-                    int acrylic = Win32Api.DWMSBT_TRANSIENTWINDOW;
-                    int hr = Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_SYSTEMBACKDROP_TYPE, ref acrylic, Marshal.SizeOf<int>());
+                    int micaAlt = Win32Api.DWMSBT_TABBEDWINDOW;
+                    int hr = Win32Api.DwmSetWindowAttribute(hwnd, Win32Api.DWMWA_SYSTEMBACKDROP_TYPE, ref micaAlt, Marshal.SizeOf<int>());
                     if (hr != 0)
-                        SetAcrylicAccent(hwnd, Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND, 0x990A0F1A);
+                        SetAcrylicAccent(hwnd, Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND, 0xCC121214);
                 }
             }
 
             var res = System.Windows.Application.Current.Resources;
             if (isBasic)
             {
-                res["WindowGlassTint"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF111318"));
-                res["GlassChromeBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF151820"));
-                res["GlassContentBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF14171F"));
-                res["GlassCardBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF181B22"));
-                res["GlassSpecularRim"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF2A2F3A"));
-                if (DiagonalSheenLayer != null)
-                    DiagonalSheenLayer.Background = System.Windows.Media.Brushes.Transparent;
+                res["WindowBackdropTint"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF121214"));
+                res["LiquidGlassChromeBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FF18181A"));
+                res["LiquidGlassFresnelRim"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1FFFFFFF"));
             }
             else
             {
-                res["WindowGlassTint"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#280A0F1A"));
-                res["GlassChromeBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#56101828"));
-                res["GlassContentBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#C20E1524"));
-                res["GlassCardBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#B4121A2B"));
-                var rim = new LinearGradientBrush { StartPoint = new System.Windows.Point(0, 0), EndPoint = new System.Windows.Point(1, 1) };
-                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#78FFFFFF"), 0.0));
-                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#22FFFFFF"), 0.45));
-                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#14FFFFFF"), 0.72));
-                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#4438BDF8"), 1.0));
-                res["GlassSpecularRim"] = rim;
-                if (DiagonalSheenLayer != null)
-                    DiagonalSheenLayer.Background = (System.Windows.Media.Brush)res["DiagonalGlassSheen"];
+                res["WindowBackdropTint"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#C8121214"));
+                res["LiquidGlassChromeBg"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#A61C1C22"));
+                var rim = new LinearGradientBrush { StartPoint = new System.Windows.Point(0.5, 0), EndPoint = new System.Windows.Point(0.5, 1) };
+                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#38FFFFFF"), 0.0));
+                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#10FFFFFF"), 0.5));
+                rim.GradientStops.Add(new GradientStop((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#20FFFFFF"), 1.0));
+                res["LiquidGlassFresnelRim"] = rim;
             }
         }
         catch { }
@@ -136,17 +162,51 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        if (e.Key == Key.K && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            _viewModel.IsCommandPaletteOpen = !_viewModel.IsCommandPaletteOpen;
+            if (_viewModel.IsCommandPaletteOpen)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    CommandPaletteBox?.Focus();
+                    CommandPaletteBox?.SelectAll();
+                });
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && _viewModel.IsCommandPaletteOpen)
+        {
+            _viewModel.IsCommandPaletteOpen = false;
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
             _viewModel.ActiveTab = "Processes";
-            ProcessSearchBox.Focus();
-            ProcessSearchBox.SelectAll();
+            Dispatcher.BeginInvoke(() =>
+            {
+                var box = FindVisualChild<System.Windows.Controls.TextBox>(TabContentHost, "ProcessSearchBox");
+                box?.Focus();
+                box?.SelectAll();
+            });
             e.Handled = true;
         }
         else if (e.Key == Key.F5)
         {
             _viewModel.RefreshActiveView();
             e.Handled = true;
+        }
+    }
+
+    private void TreemapControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is CushionTreemapControl ctrl)
+        {
+            ctrl.NodeDoubleClicked += node =>
+            {
+                if (node.IsDirectory)
+                    _viewModel.CurrentTreemapRoot = node;
+            };
         }
     }
 
@@ -158,17 +218,48 @@ public partial class MainWindow : Window
 
     private void PriorityMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuItem mi && mi.Tag is string prio && ProcessGrid.SelectedItem is ProcessMetric proc)
+        if (sender is MenuItem mi && mi.Tag is string prio)
         {
-            _viewModel.SetProcessPriorityCommand.Execute(new object[] { proc, prio });
+            var grid = FindVisualChild<DataGrid>(TabContentHost, "ProcessGrid");
+            if (grid?.SelectedItem is ProcessMetric proc)
+                _viewModel.SetProcessPriorityCommand.Execute(new object[] { proc, prio });
         }
     }
 
-    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void MainWindow_OpenPaletteClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.IsCommandPaletteOpen = true;
+        Dispatcher.BeginInvoke(() => { CommandPaletteBox?.Focus(); CommandPaletteBox?.SelectAll(); });
+    }
 
+    private void CommandPalette_BackdropClick(object sender, MouseButtonEventArgs e) =>
+        _viewModel.IsCommandPaletteOpen = false;
+
+    private void CommandPalette_StopProp(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+    private void CommandPalette_ItemDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (CommandPaletteList.SelectedItem is CommandPaletteItem item)
+            _viewModel.ExecutePaletteItemCommand.Execute(item);
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent, string? name = null) where T : FrameworkElement
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T fe && (name == null || fe.Name == name))
+                return fe;
+            var nested = FindVisualChild<T>(child, name);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void Maximize_Click(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     public void ForceClose()
@@ -196,6 +287,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
         _hotkeyService.Dispose();
         base.OnClosed(e);
     }

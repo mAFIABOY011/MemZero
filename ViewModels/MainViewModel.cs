@@ -276,6 +276,35 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand RestartExplorerCommand { get; }
     public ICommand ToggleMiniMonitorCommand { get; }
     public ICommand ToggleRenderModeCommand { get; }
+    public ICommand ExecutePaletteItemCommand { get; }
+
+    private bool _isCommandPaletteOpen;
+    public bool IsCommandPaletteOpen
+    {
+        get => _isCommandPaletteOpen;
+        set
+        {
+            if (SetProperty(ref _isCommandPaletteOpen, value) && value)
+            {
+                CommandPaletteQuery = string.Empty;
+                FilterPaletteCommands();
+            }
+        }
+    }
+
+    private string _commandPaletteQuery = string.Empty;
+    public string CommandPaletteQuery
+    {
+        get => _commandPaletteQuery;
+        set
+        {
+            if (SetProperty(ref _commandPaletteQuery, value))
+                FilterPaletteCommands();
+        }
+    }
+
+    public ObservableCollection<CommandPaletteItem> FilteredPaletteCommands { get; } = new();
+    private readonly List<CommandPaletteItem> _allPaletteCommands = new();
     public ICommand RunApiSelfTestCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
     public ICommand CloseAllActiveGpuAppsCommand { get; }
@@ -323,6 +352,15 @@ public class MainViewModel : ObservableObject, IDisposable
         RestartExplorerCommand = new RelayCommand(_ => RestartExplorer());
         ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
         ToggleRenderModeCommand = new RelayCommand(_ => IsBasicMode = !IsBasicMode);
+        ExecutePaletteItemCommand = new RelayCommand(p =>
+        {
+            if (p is CommandPaletteItem item)
+            {
+                IsCommandPaletteOpen = false;
+                if (item.Command.CanExecute(item.Parameter))
+                    item.Command.Execute(item.Parameter);
+            }
+        });
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
         CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
@@ -380,6 +418,24 @@ public class MainViewModel : ObservableObject, IDisposable
         ApplyDebloatProfileCommand = new RelayCommand(p => ApplyDebloatProfile(p?.ToString() ?? "Balanced"));
         ExportDebloatProfileCommand = new RelayCommand(_ => ExportDebloatProfile());
         ImportDebloatProfileCommand = new RelayCommand(_ => ImportDebloatProfile());
+
+        _allPaletteCommands.AddRange(new[]
+        {
+            new CommandPaletteItem("Go to Dashboard", "System metrics, RAM composition & sparklines", NavigateCommand, "Dashboard"),
+            new CommandPaletteItem("Go to Processes", "Process Explorer, Inspector & File Lock Finder", NavigateCommand, "Processes"),
+            new CommandPaletteItem("Go to GPU & VRAM", "Per-process GPU % & Dedicated/Shared VRAM", NavigateCommand, "GpuVram"),
+            new CommandPaletteItem("Go to Storage Analyzer", "Treemap, Duplicates, Empty Folders & CSV", NavigateCommand, "Storage"),
+            new CommandPaletteItem("Go to Junk Cleaner", "Caches, Browser Cache-Only & Dry-Run Preview", NavigateCommand, "Junk"),
+            new CommandPaletteItem("Go to Startup Sentinel", "Reversible StartupApproved & active PIDs", NavigateCommand, "Startup"),
+            new CommandPaletteItem("Go to Debloat & Services", "Safe telemetry/widgets/restore point & profiles", NavigateCommand, "Debloat"),
+            new CommandPaletteItem("Go to Settings & Logs", "Auto-optimize, exclusions & API self-test", NavigateCommand, "Settings"),
+            new CommandPaletteItem("Quick Optimize", "Trim working sets & purge standby list", QuickOptimizeCommand, null),
+            new CommandPaletteItem("Purge Standby List", "Free standby pages without trimming active apps", PurgeStandbyCommand, null),
+            new CommandPaletteItem("Toggle Basic Mode", "Switch between Liquid Glass & Zero-GPU Basic Mode", ToggleRenderModeCommand, null),
+            new CommandPaletteItem("Toggle Mini Monitor", "Show/hide always-on-top floating RAM pill", ToggleMiniMonitorCommand, null),
+            new CommandPaletteItem("Run API Self-Test", "Verify Win32 privileges, PDH & Restart Manager", RunApiSelfTestCommand, null)
+        });
+        FilterPaletteCommands();
 
         var privs = PrivilegeService.EnableRequiredPrivileges();
         foreach (var kv in privs)
@@ -1294,6 +1350,21 @@ public class MainViewModel : ObservableObject, IDisposable
         foreach (var kv in map)
             Log("DEBLOAT", _debloatService.SetFeatureState(kv.Key, kv.Value));
         LoadDebloatFeatures();
+    }
+
+    private void FilterPaletteCommands()
+    {
+        string q = CommandPaletteQuery.Trim();
+        FilteredPaletteCommands.Clear();
+        foreach (var item in _allPaletteCommands)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                item.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                item.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredPaletteCommands.Add(item);
+            }
+        }
     }
 
     public void Log(string category, string message)

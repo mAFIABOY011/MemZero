@@ -203,6 +203,8 @@ public sealed class ProcessInspectorInfo
     public bool IsProtected { get; init; }
 }
 
+public sealed record CommandPaletteItem(string Title, string Subtitle, System.Windows.Input.ICommand Command, object? Parameter);
+
 public record RegistryBackupValue(int Kind, int? DwordValue, string? StringValue);
 
 public class DebloatBackupState
