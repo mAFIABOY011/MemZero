@@ -1,22 +1,33 @@
-# MemZero v3.1.0 — Windows RAM, GPU/VRAM & System Optimizer
+# MemZero v4.0.0 — Pure Apple Liquid Glass & Native Windows Optimizer
 
-**MemZero** is a lightweight, native-speed Windows 11/10 **RAM, GPU/VRAM, Storage, Junk, Startup, and Safe Debloat** utility built with `.NET 8` WPF and zero external NuGet dependencies.
+**MemZero** is a lightweight, zero-NuGet `.NET 8` WPF Windows 11/10 **RAM, GPU/VRAM, Process, Storage, Junk/WinSxS, Startup, and Safe Debloat** utility engineered with a pure Apple Liquid Glass shell and sector-leading native Win32/NT engines.
 
 | Property | Value |
 |---|---|
-| **Version / Branch** | `v3.1.0` on `master` |
+| **Version / Branch** | `v4.0.0` on `master` |
 | **Framework** | `.NET 8.0` (`net8.0-windows`), `C#` (`Nullable=enable`, `ImplicitUsings=enable`) |
-| **UI Stack** | WPF (`UseWPF=true`) + WinForms (`UseWindowsForms=true` for `NotifyIcon`) |
-| **Modes** | **Liquid Glass** (DWM Acrylic + Vista Aero) & **Basic (Zero-GPU)** (`SoftwareOnly`) |
-| **Target / Packaging** | `win-x64`, single-file self-contained `ReadyToRun` (`~67.45 MB` at `release\MemZero.exe`) |
-| **Verification** | `16/16` automated `--self-test` checks passing (`0` binding errors, `0` exceptions) |
+| **UI & Tray Stack** | Pure WPF (`UseWPF=true`, zero WinForms) + native `Shell_NotifyIconW` (`Services\NativeTrayIcon.cs`) |
+| **Modes** | **Liquid Glass** (Mica Alt + Fresnel rims, `Ctrl+K` palette) & **Basic (Zero-GPU)** (`SoftwareOnly`) |
+| **Release Profiles** | **Installed R2R (Recommended)**: `MemZero-v4.0.0-win-x64-installer.zip` (`61.91 MB` ZIP / `145.75 MB` installed) <br> **Portable Single-File (Low-RAM)**: `MemZero-v4.0.0-portable.exe` (`138.97 MB`, uncompressed mmap) |
+| **Runtime Footprint** | `87.7 MB` Private RAM in Liquid Glass (`0.0 MB` Dedicated VRAM in Basic/Idle), `17 ms` tick latency |
+| **Verification** | `25/25` automated `--self-test` checks passing (`0` warnings, `0` binding errors, `0` geometry issues) |
 | **Privileges & DPI** | `app.manifest`: `requireAdministrator` + `PerMonitorV2` DPI awareness |
 
+## 9 Sector-Leading Native Engines (v4.0.0)
+1. **6-Region NT Memory Engine & ISLC Dual-Guard**: `NtSetSystemInformation` across File Cache, Working Sets, Modified List, Low-Priority/Full Standby, Registry Reconciliation, and Physical Memory Combine + macOS-style Memory Pressure arc.
+2. **Single-Syscall Process Engine**: `NtQuerySystemInformation(SystemProcessInformation)` `0x100` x64 buffer, Flat/Grouped/Tree views, catalog-aware PE256 `WinVerifyTrust`, graceful `SendMessageTimeoutW(WM_CLOSE)`, EcoQoS & I/O Priority.
+3. **Active Responsiveness Governor**: Foreground-safe background CPU restraint (`BELOW_NORMAL_PRIORITY_CLASS`) with deterministic priority restoration.
+4. **Zero-NuGet DXGI 1.4 + PDH GPU/VRAM Telemetry**: `IDXGIAdapter3::QueryVideoMemoryInfo` LUID-correlated with PDH per-process Dedicated/Shared VRAM & GPU %.
+5. **Hardened Direct NTFS `$MFT` Scanner**: Read-only `FSCTL_GET_NTFS_VOLUME_DATA` + bounds-checked MFT parser, OneDrive placeholder zeroing, and automatic `\\?\` fallback.
+6. **DaisyDisk-Style `SunburstDiskControl` & Staged Delete Queue**: Multi-ring radial chart + `CushionTreemapControl` + in-place post-delete recalculation.
+7. **Czkawka-Grade 4-Stage Duplicate & NTFS Hardlink Engine**: Exact size -> `(VolumeSerial, FileIndex)` hardlink pre-filter -> 4 KB head/tail prehash -> cancellable `IncrementalHash` SHA-256 -> atomic `CreateHardLinkW` swap.
+8. **Official WinSxS DISM, Multi-Profile Browser & Shader Cleaner**: `%SystemRoot%\System32\Dism.exe /Online /Cleanup-Image /StartComponentCleanup` (opt-in `/ResetBase`), multi-profile Chromium/Firefox cache-only paths, and 10 opt-in shader paths with `FileLockService` attribution.
+9. **Autoruns-Class 6-Scope Startup Sentinel & Win11 24H2/25H2 Debloat**: 12-byte `StartupApprovedCodec` + `startup_journal.json` verbatim undo, `Schedule.Service` COM logon/boot tasks, "Hide Microsoft Signed", declarative WindowsAI Recall/Click-to-Do policies, and `SRSetRestorePointW` 24-hour throttle bypass.
+
 ## Quick Download & Install
-1. Download `MemZero-v3.1.0-win-x64.zip` (or standalone `MemZero.exe`) from the [GitHub Releases](../../releases) page.
-2. Verify checksum against `SHA256SUMS.txt`.
-3. Extract and run `Install-MemZero.cmd` as Administrator to install to `C:\Program Files\MemZero\`, create Start Menu/Desktop shortcuts, and register Windows **Apps & Features** (or run `MemZero.exe` directly as portable).
-4. To uninstall cleanly, run `Uninstall-MemZero.cmd` or uninstall from Windows **Apps & Features**.
+1. **Installed R2R (Recommended — Lowest RAM & Instant Startup):** Download `MemZero-v4.0.0-win-x64-installer.zip` from [GitHub Releases](../../releases), verify against `SHA256SUMS.txt`, extract, and run `Install-MemZero.cmd` as Administrator.
+2. **Portable Single-File (Low-RAM):** Download `MemZero-v4.0.0-portable.exe`, verify against `SHA256SUMS.txt`, and run directly.
+3. **Uninstall:** Run `Uninstall-MemZero.cmd` or uninstall from Windows **Apps & Features**.
 
 ---
 

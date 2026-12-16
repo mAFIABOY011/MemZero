@@ -260,6 +260,30 @@ public class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<string> JunkPreviewFiles { get; } = new();
     public ObservableCollection<StorageNode> StagedDeleteItems { get; } = new();
 
+    private readonly List<StartupItem> _allStartupItems = new();
+    private CancellationTokenSource? _winSxsCts;
+
+    private bool _hideMicrosoftSigned;
+    public bool HideMicrosoftSigned
+    {
+        get => _hideMicrosoftSigned;
+        set { if (SetProperty(ref _hideMicrosoftSigned, value)) ApplyStartupFilter(); }
+    }
+
+    private bool _winSxSResetBase;
+    public bool WinSxSResetBase
+    {
+        get => _winSxSResetBase;
+        set => SetProperty(ref _winSxSResetBase, value);
+    }
+
+    private string _winSxSStatus = "Official DISM /StartComponentCleanup (safe, non-destructive)";
+    public string WinSxSStatus { get => _winSxSStatus; set => SetProperty(ref _winSxSStatus, value); }
+
+    public ICommand RunWinSxSCleanupCommand { get; }
+    public ICommand CancelWinSxSCommand { get; }
+    public ICommand RestoreStartupCommand { get; }
+
     private string _storageViewMode = "Treemap";
     public string StorageViewMode
     {
@@ -447,6 +471,9 @@ public class MainViewModel : ObservableObject, IDisposable
 
         ScanJunkCommand = new RelayCommand(_ => ScanJunkAsync());
         CleanJunkCommand = new RelayCommand(_ => CleanJunkAsync());
+        RunWinSxSCleanupCommand = new RelayCommand(_ => RunWinSxSCleanupAsync());
+        CancelWinSxSCommand = new RelayCommand(_ => _winSxsCts?.Cancel());
+        RestoreStartupCommand = new RelayCommand(p => RestoreStartupItem(p as StartupItem));
 
         ToggleProcessViewModeCommand = new RelayCommand(_ =>
             ProcessViewMode = ProcessViewMode == "Flat" ? "Grouped" : ProcessViewMode == "Grouped" ? "Tree" : "Flat");
@@ -1233,7 +1260,9 @@ public class MainViewModel : ObservableObject, IDisposable
                 u.Category.FileCount = u.FileCount;
                 u.Category.StatusText = u.StatusText;
             }
-            JunkStatusSummary = $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} files removed, {skipped:N0} locked files skipped).";
+            JunkStatusSummary = _junkService.LastLockedDetails.Count > 0
+                ? $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} removed, {skipped:N0} locked: {string.Join("; ", _junkService.LastLockedDetails.Take(3))})"
+                : $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} files removed, {skipped:N0} locked files skipped).";
             Log("CLEANER", JunkStatusSummary);
         }
         catch (Exception ex)
@@ -1246,19 +1275,80 @@ public class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async void RunWinSxSCleanupAsync()
+    {
+        if (_winSxsCts != null) return;
+        if (WinSxSResetBase)
+        {
+            var confirm = global::System.Windows.MessageBox.Show(
+                "Running DISM with /ResetBase permanently removes superseded component backups.\n" +
+                "Existing Windows Updates can NO LONGER be uninstalled afterward (future updates remain uninstallable).\n\nProceed?",
+                "Confirm WinSxS /ResetBase",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
+        _winSxsCts = new CancellationTokenSource();
+        WinSxSStatus = "Running DISM WinSxS Component Store Cleanup...";
+        var prog = new Progress<(int Percent, string Line)>(p =>
+        {
+            WinSxSStatus = p.Percent >= 0 ? $"DISM {p.Percent}% — {p.Line}" : p.Line;
+        });
+
+        try
+        {
+            var (_, summary) = await _junkService.RunWinSxSCleanupAsync(WinSxSResetBase, prog, _winSxsCts.Token);
+            WinSxSStatus = summary;
+            Log("CLEANER", summary);
+        }
+        catch (OperationCanceledException)
+        {
+            WinSxSStatus = "DISM WinSxS cleanup cancelled.";
+        }
+        catch (Exception ex)
+        {
+            WinSxSStatus = $"DISM error: {ex.Message}";
+        }
+        finally
+        {
+            _winSxsCts?.Dispose();
+            _winSxsCts = null;
+        }
+    }
+
     private async void LoadStartupItems()
     {
         try
         {
             var items = await Task.Run(() => _startupService.ScanAllStartupItems());
-            StartupItems.Clear();
-            foreach (var item in items)
-                StartupItems.Add(item);
+            _allStartupItems.Clear();
+            _allStartupItems.AddRange(items);
+            ApplyStartupFilter();
+            _ = StartupSentinelService.VerifyStartupSignaturesAsync(items, CancellationToken.None);
         }
         catch (Exception ex)
         {
             Log("ERROR", $"Startup scan failed: {ex.Message}");
         }
+    }
+
+    private void ApplyStartupFilter()
+    {
+        StartupItems.Clear();
+        foreach (var item in _allStartupItems)
+        {
+            if (HideMicrosoftSigned && item.IsMicrosoftSigned) continue;
+            StartupItems.Add(item);
+        }
+    }
+
+    private async void RestoreStartupItem(StartupItem? item)
+    {
+        if (item == null) return;
+        var (ok, msg) = await Task.Run(() => _startupService.RestorePriorState(item));
+        Log("SENTINEL", msg);
+        if (ok) LoadStartupItems();
     }
 
     private async void DisableStartupItem(StartupItem? item)

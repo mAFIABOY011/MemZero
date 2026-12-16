@@ -654,13 +654,33 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
-                    <Border Grid.Row="1" Style="{StaticResource AppleContentCard}" Margin="0,10,0,0" Padding="10" MaxHeight="135">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Top" Text="Dry-Run File Preview (Read-Only)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,0,4" />
-                            <ListBox ItemsSource="{Binding JunkPreviewFiles}" Background="Transparent" BorderThickness="0"
-                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                                     FontFamily="{StaticResource AppMonoFont}" FontSize="11" Foreground="{StaticResource TextSecondary}" />
-                        </DockPanel>
+                    <Border Grid.Row="1" Style="{StaticResource AppleContentCard}" Margin="0,10,0,0" Padding="10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <CheckBox Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding WinSxSResetBase}" Margin="0,0,10,0"
+                                              ToolTip="Warning: /ResetBase removes superseded update backups so existing updates cannot be uninstalled (future updates remain uninstallable).">
+                                        <TextBlock Text="/ResetBase (Irreversible)" FontSize="11.5" Foreground="{StaticResource AccentOrangeBrush}" />
+                                    </CheckBox>
+                                    <Button Content="Run WinSxS DISM" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RunWinSxSCleanupCommand}" Margin="0,0,6,0" />
+                                    <Button Content="Cancel DISM" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding CancelWinSxSCommand}" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="Windows Component Store (WinSxS · Official DISM)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                    <TextBlock Text="{Binding WinSxSStatus}" FontSize="11" Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular" />
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Grid.Row="1" MaxHeight="110">
+                                <TextBlock DockPanel.Dock="Top" Text="Dry-Run File Preview (Read-Only)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,0,4" />
+                                <ListBox ItemsSource="{Binding JunkPreviewFiles}" Background="Transparent" BorderThickness="0"
+                                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                         FontFamily="{StaticResource AppMonoFont}" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                            </DockPanel>
+                        </Grid>
                     </Border>
                 </Grid>
             </Grid>
@@ -676,21 +696,31 @@
                 <DockPanel Grid.Row="0" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="Startup Sentinel" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
-                        <TextBlock Text="Reversible StartupApproved flags — disable and terminate or re-enable cleanly" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                        <TextBlock Text="6-scope Autoruns sentinel — reversible StartupApproved &amp; Task Scheduler with verbatim journal undo" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                     </StackPanel>
-                    <Button DockPanel.Dock="Right" Content="Rescan" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RefreshStartupCommand}" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <CheckBox Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding HideMicrosoftSigned}" Margin="0,0,12,0">
+                            <TextBlock Text="Hide Microsoft Signed" FontSize="12" Foreground="{StaticResource TextPrimary}" />
+                        </CheckBox>
+                        <Button Content="Rescan" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RefreshStartupCommand}" VerticalAlignment="Center" />
+                    </StackPanel>
                 </DockPanel>
                 <DataGrid Grid.Row="1" ItemsSource="{Binding StartupItems}" Style="{StaticResource AppleDataGrid}">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="165" />
+                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="145" />
                         <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel}" Width="115" />
-                        <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="130" />
+                        <DataGridTextColumn Header="Signature" Binding="{Binding SignatureBadge}" Width="115" />
+                        <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="120" />
                         <DataGridTextColumn Header="Command" Binding="{Binding Command}" Width="*" />
-                        <DataGridTemplateColumn Header="Action" Width="130">
+                        <DataGridTemplateColumn Header="Action" Width="180">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <Button Content="{Binding StartupToggleLabel}" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" Margin="2"
-                                            Command="{Binding DataContext.DisableStartupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="{Binding StartupToggleLabel}" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" Margin="2"
+                                                Command="{Binding DataContext.DisableStartupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+                                        <Button Content="Undo" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" Margin="2"
+                                                Command="{Binding DataContext.RestoreStartupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+                                    </StackPanel>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

@@ -2,6 +2,8 @@ bin/
 obj/
 publish/
 publish_v2/
+release/installed/
+release/portable/
 release/*.exe
 release/*.zip
 release/SHA256SUMS.txt

@@ -24,66 +24,108 @@ public class DebloatService
         _configService = configService;
     }
 
+    public sealed record DebloatPolicySpec(string Id, string Hive, string Path, string ValueName, int ApplyValue);
+
+    public static readonly DebloatPolicySpec[] Win11PolicyCatalog =
+    {
+        new("recall_ai", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "AllowRecallEnablement", 0),
+        new("recall_ai", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 1),
+        new("recall_ai", "HKCU", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 1),
+        new("click_to_do", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableClickToDo", 1),
+        new("paint_cocreator", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableCocreator", 1),
+        new("telemetry", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0),
+        new("consumer_apps", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures", 1),
+        new("do_p2p", "HKLM", @"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0),
+        new("start_ads", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_IrisRecommendations", 0),
+        new("taskbar_end_task", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", 1),
+        new("widgets", "HKLM", @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0)
+    };
+
     public List<DebloatFeature> GetFeatures()
     {
         return new List<DebloatFeature>
         {
             new()
             {
-                Id = "telemetry",
-                Title = "Windows Telemetry (DiagTrack)",
-                Description = "Stops and disables Connected User Experiences and Telemetry service.",
-                Category = "Privacy & Telemetry",
-                IsDebloated = IsServiceDisabledOrMissing("DiagTrack")
+                Id = "recall_ai",
+                Title = "Disable Windows Recall & Snapshots",
+                Description = "Sets WindowsAI AllowRecallEnablement=0 and DisableAIDataAnalysis=1 (HKLM & HKCU).",
+                Category = "Essential Privacy",
+                IsDebloated = IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "AllowRecallEnablement") &&
+                              IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis")
             },
             new()
             {
-                Id = "widgets",
-                Title = "Windows 11 Widgets",
-                Description = "Disables Taskbar Widgets policy and terminates Widgets.exe.",
-                Category = "Desktop Shell",
-                IsDebloated = IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests")
+                Id = "click_to_do",
+                Title = "Disable Click to Do Screen Analysis",
+                Description = "Sets WindowsAI Policy CSP DisableClickToDo=1 (Windows 11 24H2/25H2).",
+                Category = "Privacy & AI",
+                IsDebloated = IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableClickToDo")
             },
             new()
             {
-                Id = "copilot_ai",
-                Title = "Copilot / Recall / AI Services",
-                Description = "Disables WSAIFabricSvc (when present), Windows Copilot, and Recall AI background analysis.",
+                Id = "paint_cocreator",
+                Title = "Disable Paint Cocreator (Advanced)",
+                Description = "Sets WindowsAI DisableCocreator=1 policy.",
                 Category = "AI & Background",
-                IsDebloated = IsServiceDisabledOrMissing("WSAIFabricSvc") &&
-                              IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot")
+                IsDebloated = IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableCocreator")
             },
             new()
             {
-                Id = "xbox",
-                Title = "Xbox Background Services",
-                Description = "Disables XblAuthManager, XblGameSave, XboxNetApiSvc, and XboxGipSvc.",
-                Category = "Gaming Services",
-                IsDebloated = XboxServices.All(IsServiceDisabledOrMissing)
+                Id = "telemetry",
+                Title = "Diagnostic Telemetry Minimum (AllowTelemetry=0 + DiagTrack)",
+                Description = "Sets AllowTelemetry=0 policy and disables DiagTrack service.",
+                Category = "Essential Privacy",
+                IsDebloated = IsServiceDisabledOrMissing("DiagTrack") &&
+                              IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry")
             },
             new()
             {
-                Id = "taskbar_end_task",
-                Title = "Taskbar Right-Click End Task",
-                Description = "Enables Windows 11 Taskbar developer End Task option on right-click.",
-                Category = "Desktop Shell",
-                IsDebloated = IsHkcuDwordOne(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask")
-            },
-            new()
-            {
-                Id = "start_ads",
-                Title = "Disable Start Menu Ads / ConsumerFeatures",
-                Description = "Disables Windows Consumer Features & suggested Start apps.",
-                Category = "Privacy & Telemetry",
+                Id = "consumer_apps",
+                Title = "Block Promoted Consumer Apps",
+                Description = "Sets CloudContent DisableWindowsConsumerFeatures=1.",
+                Category = "Essential Debloat",
                 IsDebloated = IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures")
             },
             new()
             {
                 Id = "do_p2p",
                 Title = "Disable Delivery Optimization P2P",
-                Description = "Sets Delivery Optimization DODownloadMode=0 (HTTP only, no P2P upload).",
-                Category = "Network & Updates",
+                Description = "Sets DeliveryOptimization DODownloadMode=0 (HTTP only, no P2P upload).",
+                Category = "Essential Network",
                 IsDebloated = IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode")
+            },
+            new()
+            {
+                Id = "start_ads",
+                Title = "Disable Start Menu Recommendations",
+                Description = "Sets Explorer\\Advanced Start_IrisRecommendations=0.",
+                Category = "UX Polish",
+                IsDebloated = IsHkcuDwordZero(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_IrisRecommendations")
+            },
+            new()
+            {
+                Id = "taskbar_end_task",
+                Title = "Enable Taskbar Right-Click End Task",
+                Description = "Sets TaskbarDeveloperSettings TaskbarEndTask=1.",
+                Category = "UX Polish",
+                IsDebloated = IsHkcuDwordOne(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask")
+            },
+            new()
+            {
+                Id = "widgets",
+                Title = "Disable Widgets / News & Interests",
+                Description = "Sets Dsh AllowNewsAndInterests=0 policy and terminates Widgets.exe.",
+                Category = "UX Debloat",
+                IsDebloated = IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests")
+            },
+            new()
+            {
+                Id = "xbox",
+                Title = "Xbox Background Services (Advanced)",
+                Description = "Disables XblAuthManager, XblGameSave, XboxNetApiSvc, and XboxGipSvc.",
+                Category = "Gaming Services",
+                IsDebloated = XboxServices.All(IsServiceDisabledOrMissing)
             }
         };
     }
@@ -92,21 +134,41 @@ public class DebloatService
     {
         return featureId switch
         {
+            "recall_ai" => TogglePolicyGroup("recall_ai", "Windows Recall & AI Data Analysis", disableFeature),
+            "click_to_do" => TogglePolicyGroup("click_to_do", "Click to Do Screen Analysis", disableFeature),
+            "paint_cocreator" => TogglePolicyGroup("paint_cocreator", "Paint Cocreator", disableFeature),
             "telemetry" => ToggleTelemetry(disableFeature),
+            "consumer_apps" => TogglePolicyGroup("consumer_apps", "Promoted Consumer Apps", disableFeature),
+            "do_p2p" => TogglePolicyGroup("do_p2p", "Delivery Optimization P2P", disableFeature),
+            "start_ads" => TogglePolicyGroup("start_ads", "Start Menu Recommendations", disableFeature),
+            "taskbar_end_task" => TogglePolicyGroup("taskbar_end_task", "Taskbar Right-Click End Task", disableFeature),
             "widgets" => ToggleWidgets(disableFeature),
-            "copilot_ai" => ToggleCopilotAi(disableFeature),
             "xbox" => ToggleXbox(disableFeature),
-            "taskbar_end_task" => ToggleTaskbarEndTask(disableFeature),
-            "start_ads" => ToggleStartAds(disableFeature),
-            "do_p2p" => ToggleDeliveryOptP2p(disableFeature),
             _ => "Unknown feature ID."
         };
     }
 
     public static (bool Success, string Message) CreateSystemRestorePoint(string description = "MemZero Pre-Debloat Restore Point")
     {
+        const string srKeyPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+        const string freqName = "SystemRestorePointCreationFrequency";
+        bool hadPrior = false;
+        object? priorVal = null;
+
         try
         {
+            try
+            {
+                using var srKey = Registry.LocalMachine.OpenSubKey(srKeyPath, writable: true);
+                if (srKey != null)
+                {
+                    priorVal = srKey.GetValue(freqName);
+                    hadPrior = priorVal != null;
+                    srKey.SetValue(freqName, 0, RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+
             var info = new Win32Api.RESTOREPOINTINFOW
             {
                 dwEventType = 100, // BEGIN_SYSTEM_CHANGE
@@ -114,13 +176,28 @@ public class DebloatService
                 szDescription = description
             };
             bool ok = Win32Api.SRSetRestorePointW(ref info, out var status);
-            return ok
+            return ok && status.nStatus == 0
                 ? (true, $"Created System Restore Point (seq {status.llSequenceNumber}).")
-                : (false, $"SRSetRestorePointW returned status {status.nStatus} (may require System Protection enabled).");
+                : (false, $"SRSetRestorePointW returned status {status.nStatus} (may require elevation & System Protection enabled).");
         }
         catch (Exception ex)
         {
             return (false, $"Restore Point failed: {ex.Message}");
+        }
+        finally
+        {
+            try
+            {
+                using var srKey = Registry.LocalMachine.OpenSubKey(srKeyPath, writable: true);
+                if (srKey != null)
+                {
+                    if (hadPrior && priorVal != null)
+                        srKey.SetValue(freqName, priorVal, RegistryValueKind.DWord);
+                    else
+                        srKey.DeleteValue(freqName, throwOnMissingValue: false);
+                }
+            }
+            catch { }
         }
     }
 
@@ -128,15 +205,34 @@ public class DebloatService
     {
         var ids = profileName switch
         {
-            "Minimal" => new[] { "telemetry", "start_ads" },
-            "Balanced" => new[] { "telemetry", "widgets", "start_ads", "do_p2p", "taskbar_end_task" },
-            "Aggressive" => new[] { "telemetry", "widgets", "copilot_ai", "xbox", "taskbar_end_task", "start_ads", "do_p2p" },
+            "Minimal" => new[] { "telemetry", "consumer_apps", "recall_ai" },
+            "Balanced" => new[] { "telemetry", "recall_ai", "click_to_do", "consumer_apps", "do_p2p", "start_ads", "taskbar_end_task", "widgets" },
+            "Aggressive" => new[] { "telemetry", "recall_ai", "click_to_do", "paint_cocreator", "consumer_apps", "do_p2p", "start_ads", "taskbar_end_task", "widgets", "xbox" },
             _ => Array.Empty<string>()
         };
         var logs = new List<string>();
         foreach (string id in ids)
             logs.Add(SetFeatureState(id, true));
         return logs;
+    }
+
+    private string TogglePolicyGroup(string featureId, string label, bool apply)
+    {
+        var specs = Win11PolicyCatalog.Where(s => s.Id == featureId).ToList();
+        foreach (var s in specs)
+        {
+            var root = s.Hive == "HKCU" ? Registry.CurrentUser : Registry.LocalMachine;
+            if (apply)
+            {
+                BackupRegistryValue(root, s.Path, s.ValueName);
+                SetRegistryDword(root, s.Path, s.ValueName, s.ApplyValue);
+            }
+            else
+            {
+                RestoreRegistryValue(root, s.Path, s.ValueName);
+            }
+        }
+        return apply ? $"{label} policy applied (backup saved)." : $"{label} restored to prior state.";
     }
 
     public string ExportProfileJson()
@@ -153,21 +249,25 @@ public class DebloatService
 
     private string ToggleTelemetry(bool disable)
     {
+        const string dcPath = @"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
         if (disable)
         {
+            BackupRegistryValue(Registry.LocalMachine, dcPath, "AllowTelemetry");
+            SetRegistryDword(Registry.LocalMachine, dcPath, "AllowTelemetry", 0);
             BackupServiceStartType("DiagTrack");
             bool ok = SetServiceStartType("DiagTrack", Win32Api.SERVICE_DISABLED);
             StopService("DiagTrack");
             return ok
-                ? "Telemetry (DiagTrack) stopped and disabled (backup saved)."
-                : "Telemetry (DiagTrack) not present or access denied.";
+                ? "Telemetry (AllowTelemetry=0 & DiagTrack) disabled (backup saved)."
+                : "AllowTelemetry=0 applied; DiagTrack not present or access denied.";
         }
         else
         {
+            RestoreRegistryValue(Registry.LocalMachine, dcPath, "AllowTelemetry");
             uint orig = RestoreServiceStartType("DiagTrack", Win32Api.SERVICE_AUTO_START);
             SetServiceStartType("DiagTrack", orig);
             StartService("DiagTrack");
-            return "Telemetry (DiagTrack) restored to original state.";
+            return "Telemetry (AllowTelemetry & DiagTrack) restored to original state.";
         }
     }
 
@@ -275,10 +375,10 @@ public class DebloatService
         return fallback;
     }
 
-    private void BackupRegistryValue(string path, string name)
+    private void BackupRegistryValue(RegistryKey root, string path, string name)
     {
-        string key = $"{path}\\{name}";
-        using var reg = Registry.LocalMachine.OpenSubKey(path, false);
+        string key = $"{root.Name}\\{path}\\{name}";
+        using var reg = root.OpenSubKey(path, false);
         object? raw = reg?.GetValue(name);
         RegistryBackupValue? entry = raw switch
         {
@@ -294,13 +394,17 @@ public class DebloatService
         });
     }
 
+    private void BackupRegistryValue(string path, string name) => BackupRegistryValue(Registry.LocalMachine, path, name);
+
     private void RestoreRegistryValue(RegistryKey root, string path, string name)
     {
-        string key = $"{path}\\{name}";
+        string key = $"{root.Name}\\{path}\\{name}";
+        string legacyKey = $"{path}\\{name}";
         using var reg = root.OpenSubKey(path, true);
         if (reg == null) return;
 
-        if (_configService.BackupState.RegistryOriginalValues.TryGetValue(key, out var entry) && entry != null)
+        if ((_configService.BackupState.RegistryOriginalValues.TryGetValue(key, out var entry) ||
+             _configService.BackupState.RegistryOriginalValues.TryGetValue(legacyKey, out entry)) && entry != null)
         {
             if (entry.DwordValue.HasValue)
                 reg.SetValue(name, entry.DwordValue.Value, RegistryValueKind.DWord);
@@ -438,6 +542,12 @@ public class DebloatService
         }
         RestoreRegistryValue(Registry.LocalMachine, path, "DODownloadMode");
         return "Restored Delivery Optimization P2P.";
+    }
+
+    private static bool IsHkcuDwordZero(string path, string name)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(path, false);
+        return key?.GetValue(name) is int val && val == 0;
     }
 
     private static bool IsHkcuDwordOne(string path, string name)

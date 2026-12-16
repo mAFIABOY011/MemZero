@@ -146,6 +146,10 @@ public class StartupItem : ObservableObject
     private bool _isRunning;
     private bool _isStartupEnabled = true;
     private int? _activePid;
+    private string _signatureBadge = "Checking...";
+    private bool _isMicrosoftSigned;
+    private bool _isMissingTarget;
+    private bool _hasJournalSnapshot;
 
     public bool IsStartupEnabled
     {
@@ -174,6 +178,10 @@ public class StartupItem : ObservableObject
     }
     public int? ActivePid { get => _activePid; set => SetProperty(ref _activePid, value); }
     public string StatusText => IsRunning ? $"Running (PID {ActivePid})" : "Stopped";
+    public string SignatureBadge { get => _signatureBadge; set => SetProperty(ref _signatureBadge, value); }
+    public bool IsMicrosoftSigned { get => _isMicrosoftSigned; set => SetProperty(ref _isMicrosoftSigned, value); }
+    public bool IsMissingTarget { get => _isMissingTarget; set => SetProperty(ref _isMissingTarget, value); }
+    public bool HasJournalSnapshot { get => _hasJournalSnapshot; set => SetProperty(ref _hasJournalSnapshot, value); }
 }
 
 public class DebloatFeature : ObservableObject

@@ -354,6 +354,44 @@ public partial class App : System.Windows.Application
             // Check 24: CzkawkaHardlinkDedupCheck
             checks["CzkawkaHardlinkDedupCheck"] = await RunCzkawkaHardlinkSelfTestAsync();
 
+            // Check 24 (Phase 4): StartupApprovedCodecRoundTrip
+            byte[] enBlob = StartupApprovedCodec.Encode(true);
+            var (enState, enStamp) = StartupApprovedCodec.Decode(enBlob);
+            byte[] disBlob = StartupApprovedCodec.Encode(false);
+            var (disState, disStamp) = StartupApprovedCodec.Decode(disBlob);
+            var (stubState, _) = StartupApprovedCodec.Decode([0x02, 0x00, 0x00, 0x00]);
+            string probeJKey = $"SelfTestProbe:{Guid.NewGuid():N}";
+            StartupApprovedCodec.SnapshotPriorBlob(probeJKey, "SelfTest", disBlob);
+            bool journalOk = StartupApprovedCodec.TryPopJournalEntry(probeJKey, out var jEntry) &&
+                             jEntry?.PriorBlobBase64 == Convert.ToBase64String(disBlob);
+            checks["StartupApprovedCodecRoundTrip"] =
+                enBlob[0] == 0x02 && enState == StartupApprovalState.EnabledExplicit && enStamp == null &&
+                disBlob[0] == 0x03 && disState == StartupApprovalState.Disabled && disStamp.HasValue &&
+                Math.Abs((DateTime.UtcNow - disStamp.Value).TotalMinutes) < 5 &&
+                stubState == StartupApprovalState.UnknownStub &&
+                journalOk;
+
+            // Check 25 (Phase 4): Win11DebloatAndJunkHygiene
+            var policyNames = DebloatService.Win11PolicyCatalog.Select(p => p.ValueName).ToHashSet(StringComparer.Ordinal);
+            bool hasWin11Policies = policyNames.Contains("AllowRecallEnablement") &&
+                                    policyNames.Contains("DisableAIDataAnalysis") &&
+                                    policyNames.Contains("DisableClickToDo") &&
+                                    policyNames.Contains("TaskbarEndTask") &&
+                                    policyNames.Contains("AllowTelemetry") &&
+                                    policyNames.Contains("DisableWindowsConsumerFeatures");
+            bool dismSafeDefault = JunkCleanerService.BuildWinSxSDismArgs(false) == "/Online /Cleanup-Image /StartComponentCleanup";
+            var shaderCat = cats.FirstOrDefault(c => c.Id == "shader_cache");
+            bool shaderOptInOk = shaderCat != null && !shaderCat.IsSelected && shaderCat.Paths.Count == 10;
+            var browserPaths = JunkCleanerService.BuildBrowserCacheOnlyPaths(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            bool browserSafe = browserPaths.All(p =>
+                !p.Contains("Cookies", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Login Data", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("History", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Bookmarks", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Extensions", StringComparison.OrdinalIgnoreCase));
+            checks["Win11DebloatAndJunkHygiene"] = hasWin11Policies && dismSafeDefault && shaderOptInOk && browserSafe;
+
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
             _viewModel.RunPurgeStandby();
