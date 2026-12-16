@@ -1,0 +1,175 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace MemZero.Models;
+
+public class ObservableObject : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    protected bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(name);
+        return true;
+    }
+}
+
+public class SystemMetrics : ObservableObject
+{
+    private double _totalRamGb;
+    private double _usedRamGb;
+    private double _freeRamGb;
+    private double _ramPercent;
+    private double _cpuPercent;
+    private double _gpuPercent;
+    private double _diskIoMbPerSec;
+    private double _networkKbPerSec;
+    private double _activeRamGb;
+    private double _standbyRamGb;
+    private double _modifiedRamGb;
+
+    public double TotalRamGb { get => _totalRamGb; set => SetProperty(ref _totalRamGb, value); }
+    public double UsedRamGb { get => _usedRamGb; set => SetProperty(ref _usedRamGb, value); }
+    public double FreeRamGb { get => _freeRamGb; set => SetProperty(ref _freeRamGb, value); }
+    public double RamPercent { get => _ramPercent; set => SetProperty(ref _ramPercent, value); }
+    public double CpuPercent { get => _cpuPercent; set => SetProperty(ref _cpuPercent, value); }
+    public double GpuPercent { get => _gpuPercent; set => SetProperty(ref _gpuPercent, value); }
+    public double DiskIoMbPerSec { get => _diskIoMbPerSec; set => SetProperty(ref _diskIoMbPerSec, value); }
+    public double NetworkKbPerSec { get => _networkKbPerSec; set => SetProperty(ref _networkKbPerSec, value); }
+    public double ActiveRamGb { get => _activeRamGb; set => SetProperty(ref _activeRamGb, value); }
+    public double StandbyRamGb { get => _standbyRamGb; set => SetProperty(ref _standbyRamGb, value); }
+    public double ModifiedRamGb { get => _modifiedRamGb; set => SetProperty(ref _modifiedRamGb, value); }
+}
+
+public class ProcessMetric : ObservableObject
+{
+    private int _pid;
+    private string _name = string.Empty;
+    private double _ramMb;
+    private double _cpuPercent;
+    private double _gpuPercent;
+    private double _diskIoMbPerSec;
+    private double _networkKbPerSec;
+    private bool _isProtected;
+    private bool _isExcluded;
+    private bool _isLeakWarning;
+    private int _tcpUdpCount;
+    public bool IsLeakWarning { get => _isLeakWarning; set => SetProperty(ref _isLeakWarning, value); }
+    public int TcpUdpCount { get => _tcpUdpCount; set => SetProperty(ref _tcpUdpCount, value); }
+
+    public int Pid { get => _pid; set => SetProperty(ref _pid, value); }
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
+    public double RamMb { get => _ramMb; set => SetProperty(ref _ramMb, value); }
+    public double CpuPercent { get => _cpuPercent; set => SetProperty(ref _cpuPercent, value); }
+    public double GpuPercent { get => _gpuPercent; set => SetProperty(ref _gpuPercent, value); }
+    public double DiskIoMbPerSec { get => _diskIoMbPerSec; set => SetProperty(ref _diskIoMbPerSec, value); }
+    public double NetworkKbPerSec { get => _networkKbPerSec; set => SetProperty(ref _networkKbPerSec, value); }
+    public bool IsProtected
+    {
+        get => _isProtected;
+        set
+        {
+            if (SetProperty(ref _isProtected, value))
+                OnPropertyChanged(nameof(ProtectionBadge));
+        }
+    }
+    public bool IsExcluded
+    {
+        get => _isExcluded;
+        set
+        {
+            if (SetProperty(ref _isExcluded, value))
+                OnPropertyChanged(nameof(ProtectionBadge));
+        }
+    }
+
+    public string ProtectionBadge => IsProtected ? "Protected" : IsExcluded ? "Excluded" : "Standard";
+}
+
+public enum StartupSourceType
+{
+    RegistryHKCU,
+    RegistryHKLM,
+    RegistryHKLM32,
+    StartupFolderUser,
+    StartupFolderCommon,
+    ScheduledTask
+}
+
+public class StartupItem : ObservableObject
+{
+    private string _name = string.Empty;
+    private string _command = string.Empty;
+    private string _executablePath = string.Empty;
+    private StartupSourceType _sourceType;
+    private string _sourceLabel = string.Empty;
+    private bool _isRunning;
+    private int? _activePid;
+
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
+    public string Command { get => _command; set => SetProperty(ref _command, value); }
+    public string ExecutablePath { get => _executablePath; set => SetProperty(ref _executablePath, value); }
+    public StartupSourceType SourceType { get => _sourceType; set => SetProperty(ref _sourceType, value); }
+    public string SourceLabel { get => _sourceLabel; set => SetProperty(ref _sourceLabel, value); }
+    public bool IsRunning
+    {
+        get => _isRunning;
+        set
+        {
+            if (SetProperty(ref _isRunning, value))
+                OnPropertyChanged(nameof(StatusText));
+        }
+    }
+    public int? ActivePid { get => _activePid; set => SetProperty(ref _activePid, value); }
+    public string StatusText => IsRunning ? $"Running (PID {ActivePid})" : "Stopped";
+}
+
+public class DebloatFeature : ObservableObject
+{
+    private string _id = string.Empty;
+    private string _title = string.Empty;
+    private string _description = string.Empty;
+    private string _category = string.Empty;
+    private bool _isDebloated;
+
+    public string Id { get => _id; set => SetProperty(ref _id, value); }
+    public string Title { get => _title; set => SetProperty(ref _title, value); }
+    public string Description { get => _description; set => SetProperty(ref _description, value); }
+    public string Category { get => _category; set => SetProperty(ref _category, value); }
+    public bool IsDebloated { get => _isDebloated; set => SetProperty(ref _isDebloated, value); }
+}
+
+public class AppConfig
+{
+    public List<string> ExclusionList { get; set; } = new()
+    {
+        "devenv.exe",
+        "code.exe"
+    };
+    public bool AutoOptimizeByThreshold { get; set; } = false;
+    public int FreeRamThresholdPercent { get; set; } = 20;
+    public bool AutoOptimizeByInterval { get; set; } = false;
+    public int AutoOptimizeIntervalMinutes { get; set; } = 15;
+    public bool MinimizeToTrayOnClose { get; set; } = true;
+    public bool UseLiveRamTrayIcon { get; set; } = true;
+}
+
+public record RegistryBackupValue(int Kind, int? DwordValue, string? StringValue);
+
+public class DebloatBackupState
+{
+    public Dictionary<string, uint> ServiceOriginalStartTypes { get; set; } = new();
+    public Dictionary<string, RegistryBackupValue?> RegistryOriginalValues { get; set; } = new();
+}
+
+public class ActivityLogEntry
+{
+    public string Timestamp { get; set; } = DateTime.Now.ToString("HH:mm:ss");
+    public string Category { get; set; } = "INFO";
+    public string Message { get; set; } = string.Empty;
+}

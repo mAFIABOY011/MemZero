@@ -1,0 +1,823 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using MemZero.Models;
+using MemZero.Services;
+using Point = System.Windows.Point;
+
+namespace MemZero.ViewModels;
+
+public class RelayCommand : ICommand
+{
+    private readonly Action<object?> _execute;
+    private readonly Predicate<object?>? _canExecute;
+
+    public RelayCommand(Action<object?> execute, Predicate<object?>? canExecute = null)
+    {
+        _execute = execute;
+        _canExecute = canExecute;
+    }
+
+    public bool CanExecute(object? parameter) => _canExecute?.Invoke(parameter) ?? true;
+    public void Execute(object? parameter) => _execute(parameter);
+    public event EventHandler? CanExecuteChanged
+    {
+        add => CommandManager.RequerySuggested += value;
+        remove => CommandManager.RequerySuggested -= value;
+    }
+}
+
+public class MainViewModel : ObservableObject, IDisposable
+{
+    private const int HistoryCapacity = 60;
+    private readonly ConfigService _configService;
+    private readonly TelemetryService _telemetryService;
+    private readonly MemoryOptimizerService _optimizerService;
+    private readonly StartupSentinelService _startupService;
+    private readonly DebloatService _debloatService;
+    private readonly StorageAnalyzerService _storageService;
+    private readonly JunkCleanerService _junkService;
+    private readonly BoostModeService _boostService;
+    private readonly DispatcherTimer _pollTimer;
+
+    private DateTime _lastAutoOptimize = DateTime.UtcNow;
+    private int _isPolling;
+    private int _isOptimizing;
+    private int _isBoosting;
+    private int _isJunkBusy;
+    private CancellationTokenSource? _storageCts;
+
+    private readonly Queue<double> _ramHistory = new();
+    private readonly Queue<double> _cpuHistory = new();
+    private readonly Queue<double> _gpuHistory = new();
+    private readonly Queue<double> _diskHistory = new();
+    private readonly Queue<double> _netHistory = new();
+
+    private SystemMetrics _system = new();
+    private string _activeTab = "Dashboard";
+    private string _searchQuery = string.Empty;
+    private string _newExclusionName = string.Empty;
+    private List<ProcessMetric> _allProcesses = new();
+
+    private PointCollection _ramSparkline = new();
+    private PointCollection _cpuSparkline = new();
+    private PointCollection _gpuSparkline = new();
+    private PointCollection _diskSparkline = new();
+    private PointCollection _netSparkline = new();
+
+    private bool _isBoostActive;
+    private string _selectedDrive = "C:\\";
+    private bool _isScanningStorage;
+    private string _storageScanStatus = "Select a drive or folder and click Scan.";
+    private StorageNode? _currentTreemapRoot;
+    private StorageNode? _selectedStorageNode;
+    private string _junkStatusSummary = "Click Scan to inspect reclaimable space.";
+
+    public SystemMetrics System { get => _system; set => SetProperty(ref _system, value); }
+    public string ActiveTab
+    {
+        get => _activeTab;
+        set
+        {
+            if (SetProperty(ref _activeTab, value) && value == "Processes")
+                ApplyProcessFilter();
+        }
+    }
+    public string SearchQuery
+    {
+        get => _searchQuery;
+        set
+        {
+            if (SetProperty(ref _searchQuery, value))
+                ApplyProcessFilter();
+        }
+    }
+    public string NewExclusionName { get => _newExclusionName; set => SetProperty(ref _newExclusionName, value); }
+
+    public PointCollection RamSparkline { get => _ramSparkline; set => SetProperty(ref _ramSparkline, value); }
+    public PointCollection CpuSparkline { get => _cpuSparkline; set => SetProperty(ref _cpuSparkline, value); }
+    public PointCollection GpuSparkline { get => _gpuSparkline; set => SetProperty(ref _gpuSparkline, value); }
+    public PointCollection DiskSparkline { get => _diskSparkline; set => SetProperty(ref _diskSparkline, value); }
+    public PointCollection NetSparkline { get => _netSparkline; set => SetProperty(ref _netSparkline, value); }
+
+    public bool IsBoostActive
+    {
+        get => _isBoostActive;
+        set
+        {
+            if (SetProperty(ref _isBoostActive, value))
+                OnPropertyChanged(nameof(BoostButtonText));
+        }
+    }
+    public string BoostButtonText => IsBoostActive ? "Boost Mode: ON" : "Game / Focus Boost";
+
+    public string SelectedDrive { get => _selectedDrive; set => SetProperty(ref _selectedDrive, value); }
+    public bool IsScanningStorage { get => _isScanningStorage; set => SetProperty(ref _isScanningStorage, value); }
+    public string StorageScanStatus { get => _storageScanStatus; set => SetProperty(ref _storageScanStatus, value); }
+    public StorageNode? CurrentTreemapRoot { get => _currentTreemapRoot; set => SetProperty(ref _currentTreemapRoot, value); }
+    public StorageNode? SelectedStorageNode { get => _selectedStorageNode; set => SetProperty(ref _selectedStorageNode, value); }
+    public string JunkStatusSummary { get => _junkStatusSummary; set => SetProperty(ref _junkStatusSummary, value); }
+
+    public AppConfig Config => _configService.Config;
+
+    public ObservableCollection<ProcessMetric> FilteredProcesses { get; } = new();
+    public ObservableCollection<ProcessMetric> TopRamConsumers { get; } = new();
+    public ObservableCollection<StartupItem> StartupItems { get; } = new();
+    public ObservableCollection<DebloatFeature> DebloatFeatures { get; } = new();
+    public ObservableCollection<string> ExclusionList { get; } = new();
+    public ObservableCollection<ActivityLogEntry> ActivityLogs { get; } = new();
+    public ObservableCollection<string> AvailableDrives { get; } = new();
+    public ObservableCollection<StorageNode> StorageRoots { get; } = new();
+    public ObservableCollection<ExtensionStat> ExtensionStats { get; } = new();
+    public ObservableCollection<JunkCategoryItem> JunkCategories { get; } = new();
+
+    public ICommand NavigateCommand { get; }
+    public event Action<int, bool>? TrayRamPercentChanged;
+
+    private string _processFooterSummary = "Processes: 0  |  Total Working Set: 0.0 MB";
+    public string ProcessFooterSummary { get => _processFooterSummary; set => SetProperty(ref _processFooterSummary, value); }
+
+    private string _diagnosticsSummary = "Latency: -- ms  |  MemZero RAM: -- MB  |  Handles: --";
+    public string DiagnosticsSummary { get => _diagnosticsSummary; set => SetProperty(ref _diagnosticsSummary, value); }
+
+    private string _selfTestOutput = string.Empty;
+    public string SelfTestOutput { get => _selfTestOutput; set => SetProperty(ref _selfTestOutput, value); }
+
+    private Views.MiniMonitorWindow? _miniMonitor;
+
+    public ICommand QuickOptimizeCommand { get; }
+    public ICommand PurgeStandbyCommand { get; }
+    public ICommand SuspendProcessCommand { get; }
+    public ICommand ResumeProcessCommand { get; }
+    public ICommand RestartExplorerCommand { get; }
+    public ICommand ToggleMiniMonitorCommand { get; }
+    public ICommand RunApiSelfTestCommand { get; }
+    public ICommand OpenLogFolderCommand { get; }
+    public ICommand ToggleBoostCommand { get; }
+    public ICommand TrimProcessCommand { get; }
+    public ICommand KillProcessCommand { get; }
+    public ICommand ExcludeProcessCommand { get; }
+    public ICommand SetProcessPriorityCommand { get; }
+    public ICommand OpenProcessLocationCommand { get; }
+    public ICommand RefreshStartupCommand { get; }
+    public ICommand DisableStartupCommand { get; }
+    public ICommand ToggleDebloatCommand { get; }
+    public ICommand AddExclusionCommand { get; }
+    public ICommand RemoveExclusionCommand { get; }
+    public ICommand SaveSettingsCommand { get; }
+    public ICommand ScanStorageCommand { get; }
+    public ICommand CancelStorageScanCommand { get; }
+    public ICommand DrillUpStorageCommand { get; }
+    public ICommand OpenStorageItemCommand { get; }
+    public ICommand RecycleStorageItemCommand { get; }
+    public ICommand DeleteStorageItemCommand { get; }
+    public ICommand ScanJunkCommand { get; }
+    public ICommand CleanJunkCommand { get; }
+
+    public MainViewModel()
+    {
+        _configService = new ConfigService();
+        _telemetryService = new TelemetryService(_configService);
+        _optimizerService = new MemoryOptimizerService(_configService);
+        _startupService = new StartupSentinelService(_configService);
+        _debloatService = new DebloatService(_configService);
+        _storageService = new StorageAnalyzerService();
+        _junkService = new JunkCleanerService();
+        _boostService = new BoostModeService(_optimizerService);
+
+        NavigateCommand = new RelayCommand(p => ActiveTab = p?.ToString() ?? "Dashboard");
+        QuickOptimizeCommand = new RelayCommand(_ => RunQuickOptimize("Manual / Hotkey"));
+        PurgeStandbyCommand = new RelayCommand(_ => RunPurgeStandby());
+        SuspendProcessCommand = new RelayCommand(p => SetProcessSuspended(p as ProcessMetric, true));
+        ResumeProcessCommand = new RelayCommand(p => SetProcessSuspended(p as ProcessMetric, false));
+        RestartExplorerCommand = new RelayCommand(_ => RestartExplorer());
+        ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
+        RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
+        OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
+        ToggleBoostCommand = new RelayCommand(_ => ToggleBoostMode());
+        TrimProcessCommand = new RelayCommand(p => TrimSingleProcess(p as ProcessMetric));
+        KillProcessCommand = new RelayCommand(p => KillSingleProcess(p as ProcessMetric));
+        ExcludeProcessCommand = new RelayCommand(p => ExcludeSingleProcess(p as ProcessMetric));
+        SetProcessPriorityCommand = new RelayCommand(p => SetPriorityFromParameter(p));
+        OpenProcessLocationCommand = new RelayCommand(p => OpenProcessLocation(p as ProcessMetric));
+        RefreshStartupCommand = new RelayCommand(_ => LoadStartupItems());
+        DisableStartupCommand = new RelayCommand(p => DisableStartupItem(p as StartupItem));
+        ToggleDebloatCommand = new RelayCommand(p => ToggleDebloatFeature(p as DebloatFeature));
+        AddExclusionCommand = new RelayCommand(_ => AddManualExclusion());
+        RemoveExclusionCommand = new RelayCommand(p => RemoveExclusion(p?.ToString()));
+        SaveSettingsCommand = new RelayCommand(_ =>
+        {
+            Config.FreeRamThresholdPercent = Math.Clamp(Config.FreeRamThresholdPercent, 5, 95);
+            Config.AutoOptimizeIntervalMinutes = Math.Max(1, Config.AutoOptimizeIntervalMinutes);
+            _configService.SaveConfig();
+            Log("SETTINGS", "Configuration saved to %ProgramData%\\MemZero\\config.json.");
+        });
+
+        ScanStorageCommand = new RelayCommand(_ => StartStorageScan());
+        CancelStorageScanCommand = new RelayCommand(_ => _storageCts?.Cancel());
+        DrillUpStorageCommand = new RelayCommand(_ =>
+        {
+            if (CurrentTreemapRoot?.Parent != null)
+                CurrentTreemapRoot = CurrentTreemapRoot.Parent;
+        });
+        OpenStorageItemCommand = new RelayCommand(p =>
+        {
+            var node = (p as StorageNode) ?? SelectedStorageNode;
+            if (node != null) StorageAnalyzerService.OpenInExplorer(node.FullPath);
+        });
+        RecycleStorageItemCommand = new RelayCommand(p => RecycleStorageItem((p as StorageNode) ?? SelectedStorageNode));
+        DeleteStorageItemCommand = new RelayCommand(p => PermanentDeleteStorageItem((p as StorageNode) ?? SelectedStorageNode));
+
+        ScanJunkCommand = new RelayCommand(_ => ScanJunkAsync());
+        CleanJunkCommand = new RelayCommand(_ => CleanJunkAsync());
+
+        var privs = PrivilegeService.EnableRequiredPrivileges();
+        foreach (var kv in privs)
+            Log("PRIVILEGE", $"{kv.Key}: {(kv.Value ? "Enabled" : "Denied")}");
+
+        foreach (var d in DriveInfo.GetDrives().Where(d => d.IsReady))
+            AvailableDrives.Add(d.RootDirectory.FullName);
+        if (AvailableDrives.Count > 0)
+            SelectedDrive = AvailableDrives[0];
+
+        foreach (var jc in _junkService.GetCategories())
+            JunkCategories.Add(jc);
+
+        SyncExclusions();
+        LoadStartupItems();
+        LoadDebloatFeatures();
+
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _pollTimer.Tick += async (_, _) => await PollTickAsync();
+        _pollTimer.Start();
+    }
+
+    private async Task PollTickAsync()
+    {
+        if (Interlocked.Exchange(ref _isPolling, 1) == 1) return;
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot());
+            sw.Stop();
+            System = sys;
+            _allProcesses = procs;
+
+            TrayRamPercentChanged?.Invoke((int)Math.Round(sys.RamPercent), Config.UseLiveRamTrayIcon);
+
+            var (selfMb, handles) = DiagnosticsService.GetSelfMetrics();
+            DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}";
+
+            UpdateSparklines(sys);
+            UpdateTopRamConsumers(procs);
+            if (ActiveTab == "Processes")
+                ApplyProcessFilter();
+            CheckAutoOptimization(sys);
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Telemetry poll failed: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isPolling, 0);
+        }
+    }
+
+    private void UpdateSparklines(SystemMetrics sys)
+    {
+        PushSample(_ramHistory, sys.RamPercent);
+        PushSample(_cpuHistory, sys.CpuPercent);
+        PushSample(_gpuHistory, sys.GpuPercent);
+        PushSample(_diskHistory, sys.DiskIoMbPerSec);
+        PushSample(_netHistory, sys.NetworkKbPerSec);
+
+        UpdateSparklineBuffer(_ramSparkline, _ramHistory, 100);
+        UpdateSparklineBuffer(_cpuSparkline, _cpuHistory, 100);
+        UpdateSparklineBuffer(_gpuSparkline, _gpuHistory, 100);
+        UpdateSparklineBuffer(_diskSparkline, _diskHistory, Math.Max(10, _diskHistory.Max()));
+        UpdateSparklineBuffer(_netSparkline, _netHistory, Math.Max(100, _netHistory.Max()));
+    }
+
+    private static void PushSample(Queue<double> q, double val)
+    {
+        q.Enqueue(val);
+        while (q.Count > HistoryCapacity) q.Dequeue();
+    }
+
+    private static void UpdateSparklineBuffer(PointCollection pts, Queue<double> samples, double maxScale)
+    {
+        const double width = 160;
+        const double height = 28;
+        pts.Clear();
+        if (samples.Count == 0) return;
+
+        int i = 0;
+        int count = Math.Max(1, samples.Count - 1);
+        foreach (double v in samples)
+        {
+            double x = (i / (double)count) * width;
+            double norm = Math.Clamp(v / Math.Max(0.001, maxScale), 0, 1);
+            double y = height - (norm * (height - 2)) - 1;
+            pts.Add(new Point(x, y));
+            i++;
+        }
+    }
+
+    private void UpdateTopRamConsumers(List<ProcessMetric> procs)
+    {
+        var top5 = procs.Where(p => !p.IsProtected).Take(5).ToList();
+        TopRamConsumers.Clear();
+        foreach (var item in top5)
+            TopRamConsumers.Add(item);
+    }
+
+    private void ApplyProcessFilter()
+    {
+        string q = SearchQuery.Trim();
+        var desired = string.IsNullOrEmpty(q)
+            ? _allProcesses
+            : _allProcesses.Where(p =>
+                p.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                p.Pid.ToString().Contains(q)).ToList();
+
+        var desiredByPid = desired.ToDictionary(p => p.Pid);
+
+        for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
+        {
+            if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid))
+                FilteredProcesses.RemoveAt(i);
+        }
+
+        var existingByPid = FilteredProcesses.ToDictionary(p => p.Pid);
+        foreach (var fresh in desired)
+        {
+            if (existingByPid.TryGetValue(fresh.Pid, out var existing))
+            {
+                existing.Name = fresh.Name;
+                existing.RamMb = fresh.RamMb;
+                existing.CpuPercent = fresh.CpuPercent;
+                existing.GpuPercent = fresh.GpuPercent;
+                existing.DiskIoMbPerSec = fresh.DiskIoMbPerSec;
+                existing.NetworkKbPerSec = fresh.NetworkKbPerSec;
+                existing.IsProtected = fresh.IsProtected;
+                existing.IsExcluded = fresh.IsExcluded;
+            }
+            else
+            {
+                FilteredProcesses.Add(fresh);
+            }
+        }
+
+        double totalMb = desired.Sum(p => p.RamMb);
+        ProcessFooterSummary = $"Processes: {desired.Count}  |  Total Working Set: {totalMb:N1} MB";
+    }
+
+    public void ToggleMiniMonitor()
+    {
+        if (_miniMonitor == null)
+        {
+            _miniMonitor = new Views.MiniMonitorWindow(this);
+            _miniMonitor.Show();
+        }
+        else if (_miniMonitor.IsVisible)
+        {
+            _miniMonitor.Hide();
+        }
+        else
+        {
+            _miniMonitor.Show();
+        }
+    }
+
+    public void RunApiSelfTest() => SelfTestOutput = DiagnosticsService.RunApiSelfTest();
+    public void OpenLogFolder() => DiagnosticsService.OpenLogFolder();
+
+    public void RunPurgeStandby()
+    {
+        if (_optimizerService.PurgeStandbyList(out string reason))
+            Log("MEMORY", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    private void SetProcessSuspended(ProcessMetric? proc, bool suspend)
+    {
+        if (proc == null) return;
+        if (_optimizerService.SetProcessSuspended(proc.Pid, proc.Name, suspend, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    private void RestartExplorer()
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("explorer"))
+                {
+                    try { p.Kill(); p.WaitForExit(3000); } catch { }
+                }
+                Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+                Log("SYSTEM", "Restarted Windows Explorer (explorer.exe).");
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", $"Failed to restart Explorer: {ex.Message}");
+            }
+        });
+    }
+
+    private void CheckAutoOptimization(SystemMetrics sys)
+    {
+        if (sys.TotalRamGb <= 0) return;
+        double freePct = (sys.FreeRamGb / sys.TotalRamGb) * 100.0;
+        int threshold = Math.Clamp(Config.FreeRamThresholdPercent, 5, 95);
+        int intervalMin = Math.Max(1, Config.AutoOptimizeIntervalMinutes);
+        var elapsed = DateTime.UtcNow - _lastAutoOptimize;
+
+        if (Config.AutoOptimizeByThreshold && freePct < threshold && elapsed.TotalSeconds >= 60)
+        {
+            RunQuickOptimize($"Auto-Threshold (Free RAM {freePct:F1}% < {threshold}%)");
+        }
+        else if (Config.AutoOptimizeByInterval && elapsed.TotalMinutes >= intervalMin)
+        {
+            RunQuickOptimize($"Auto-Interval ({intervalMin}m)");
+        }
+    }
+
+    public async void RunQuickOptimize(string trigger)
+    {
+        if (Interlocked.Exchange(ref _isOptimizing, 1) == 1) return;
+        try
+        {
+            _lastAutoOptimize = DateTime.UtcNow;
+            var (freedMb, details) = await Task.Run(() => _optimizerService.QuickOptimize());
+            Log("OPTIMIZE", $"[{trigger}] Freed {freedMb:F1} MB physical RAM.");
+            foreach (var d in details)
+                Log("DETAIL", d);
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Optimization failed: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isOptimizing, 0);
+        }
+    }
+
+    public async void ToggleBoostMode()
+    {
+        if (Interlocked.Exchange(ref _isBoosting, 1) == 1) return;
+        try
+        {
+            var (_, msg) = await Task.Run(() =>
+                _boostService.IsBoostActive ? _boostService.DisableBoost() : _boostService.EnableBoost());
+            IsBoostActive = _boostService.IsBoostActive;
+            Log("BOOST", msg);
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Boost toggle failed: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isBoosting, 0);
+        }
+    }
+
+    private void TrimSingleProcess(ProcessMetric? proc)
+    {
+        if (proc == null) return;
+        _optimizerService.TrimProcessWorkingSet(proc.Pid, proc.Name, out string msg);
+        Log("TRIM", msg);
+    }
+
+    private void KillSingleProcess(ProcessMetric? proc)
+    {
+        if (proc == null) return;
+        var confirm = global::System.Windows.MessageBox.Show(
+            $"Terminate '{proc.Name}' (PID {proc.Pid})?",
+            "Confirm Process Termination",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _optimizerService.KillProcessSafely(proc.Pid, proc.Name, out string msg);
+        Log("KILL", msg);
+    }
+
+    private void ExcludeSingleProcess(ProcessMetric? proc)
+    {
+        if (proc == null) return;
+        _configService.AddExclusion(proc.Name);
+        SyncExclusions();
+        Log("EXCLUSION", $"Added {proc.Name} to Exclusion List.");
+    }
+
+    private void SetPriorityFromParameter(object? parameter)
+    {
+        if (parameter is not object[] args || args.Length != 2) return;
+        if (args[0] is not ProcessMetric proc || args[1] is not string prioStr) return;
+        if (!Enum.TryParse<ProcessPriorityClass>(prioStr, out var priority)) return;
+
+        _optimizerService.SetProcessPriority(proc.Pid, proc.Name, priority, out string msg);
+        Log("PRIORITY", msg);
+    }
+
+    private void OpenProcessLocation(ProcessMetric? proc)
+    {
+        if (proc == null) return;
+        string? path = MemoryOptimizerService.TryGetProcessImagePath(proc.Pid);
+        if (!string.IsNullOrEmpty(path))
+            StorageAnalyzerService.OpenInExplorer(path);
+        else
+            Log("INFO", $"Cannot resolve executable path for {proc.Name} (PID {proc.Pid}).");
+    }
+
+    private void AddManualExclusion()
+    {
+        if (string.IsNullOrWhiteSpace(NewExclusionName)) return;
+        _configService.AddExclusion(NewExclusionName);
+        NewExclusionName = string.Empty;
+        SyncExclusions();
+        Log("EXCLUSION", "Updated exclusion list.");
+    }
+
+    private void RemoveExclusion(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        _configService.RemoveExclusion(name);
+        SyncExclusions();
+        Log("EXCLUSION", $"Removed {name} from Exclusion List.");
+    }
+
+    private void SyncExclusions()
+    {
+        ExclusionList.Clear();
+        foreach (var item in Config.ExclusionList)
+            ExclusionList.Add(item);
+    }
+
+    private async void StartStorageScan()
+    {
+        if (IsScanningStorage || string.IsNullOrWhiteSpace(SelectedDrive)) return;
+
+        _storageCts?.Cancel();
+        _storageCts?.Dispose();
+        _storageCts = new CancellationTokenSource();
+        var ct = _storageCts.Token;
+
+        IsScanningStorage = true;
+        StorageScanStatus = $"Scanning {SelectedDrive}...";
+        StorageRoots.Clear();
+        ExtensionStats.Clear();
+        CurrentTreemapRoot = null;
+
+        var progress = new Progress<ScanProgress>(p =>
+        {
+            StorageScanStatus = $"Scanning {SelectedDrive} — {p.FilesScanned:N0} files, {p.FoldersScanned:N0} folders ({StorageNode.FormatBytes(p.TotalBytes)})";
+        });
+
+        try
+        {
+            var (root, exts) = await _storageService.ScanDirectoryAsync(SelectedDrive, progress, ct);
+            StorageRoots.Add(root);
+            CurrentTreemapRoot = root;
+            SelectedStorageNode = root;
+            foreach (var ext in exts) ExtensionStats.Add(ext);
+            StorageScanStatus = $"Completed: {root.FileCount:N0} files in {root.FolderCount:N0} folders ({root.FormattedSize})";
+            Log("STORAGE", $"Scanned {SelectedDrive}: {root.FormattedSize} across {root.FileCount:N0} files.");
+        }
+        catch (OperationCanceledException)
+        {
+            StorageScanStatus = "Scan cancelled.";
+        }
+        catch (Exception ex)
+        {
+            StorageScanStatus = $"Scan failed: {ex.Message}";
+            Log("ERROR", $"Storage scan failed: {ex.Message}");
+        }
+        finally
+        {
+            IsScanningStorage = false;
+        }
+    }
+
+    private async void RecycleStorageItem(StorageNode? node)
+    {
+        await DeleteStorageItemAsync(node, permanent: false);
+    }
+
+    private async void PermanentDeleteStorageItem(StorageNode? node)
+    {
+        await DeleteStorageItemAsync(node, permanent: true);
+    }
+
+    private async Task DeleteStorageItemAsync(StorageNode? node, bool permanent)
+    {
+        if (node == null) return;
+        string title = permanent ? "Confirm Permanent Delete" : "Confirm Recycle";
+        string prompt = permanent
+            ? $"PERMANENTLY delete '{node.FullPath}' ({node.FormattedSize})?\nThis cannot be undone."
+            : $"Move '{node.FullPath}' ({node.FormattedSize}) to the Recycle Bin?";
+        var icon = permanent ? MessageBoxImage.Warning : MessageBoxImage.Question;
+
+        var confirm = global::System.Windows.MessageBox.Show(prompt, title, MessageBoxButton.YesNo, icon);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        var (ok, msg) = await Task.Run(() => permanent
+            ? StorageAnalyzerService.PermanentDelete(node.FullPath)
+            : StorageAnalyzerService.SendToRecycleBin(node.FullPath));
+        Log("STORAGE", msg);
+        if (!ok || node.Parent == null) return;
+
+        node.Parent.Children.Remove(node);
+        long deltaBytes = node.SizeBytes;
+        long deltaFiles = node.FileCount;
+        long deltaFolders = node.IsDirectory ? node.FolderCount + 1 : 0;
+
+        var cur = node.Parent;
+        while (cur != null)
+        {
+            cur.SizeBytes = Math.Max(0, cur.SizeBytes - deltaBytes);
+            cur.FileCount = Math.Max(0, cur.FileCount - deltaFiles);
+            cur.FolderCount = Math.Max(0, cur.FolderCount - deltaFolders);
+            cur = cur.Parent;
+        }
+
+        if (StorageRoots.Count > 0)
+            StorageAnalyzerService.RecomputePercentages(StorageRoots[0]);
+
+        var refreshRoot = CurrentTreemapRoot == node ? node.Parent : CurrentTreemapRoot;
+        CurrentTreemapRoot = null;
+        CurrentTreemapRoot = refreshRoot;
+    }
+
+    private async void ScanJunkAsync()
+    {
+        if (Interlocked.Exchange(ref _isJunkBusy, 1) == 1) return;
+        try
+        {
+            JunkStatusSummary = "Scanning caches...";
+            var results = await Task.Run(() => _junkService.ScanCategories(JunkCategories, CancellationToken.None));
+            foreach (var r in results)
+            {
+                r.Category.ReclaimableBytes = r.Bytes;
+                r.Category.FileCount = r.FileCount;
+                r.Category.StatusText = r.StatusText;
+            }
+            long total = JunkCategories.Sum(c => c.ReclaimableBytes);
+            JunkStatusSummary = $"Reclaimable space detected: {StorageNode.FormatBytes(total)}";
+            Log("CLEANER", JunkStatusSummary);
+        }
+        catch (Exception ex)
+        {
+            JunkStatusSummary = $"Scan error: {ex.Message}";
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isJunkBusy, 0);
+        }
+    }
+
+    private async void CleanJunkAsync()
+    {
+        if (Interlocked.Exchange(ref _isJunkBusy, 1) == 1) return;
+        try
+        {
+            var selectedCount = JunkCategories.Count(c => c.IsSelected);
+            if (selectedCount == 0)
+            {
+                JunkStatusSummary = "No categories selected.";
+                return;
+            }
+
+            var confirm = global::System.Windows.MessageBox.Show(
+                $"Clean {selectedCount} selected cache/junk categories (including Recycle Bin if checked)?",
+                "Confirm Junk Cleanup",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            JunkStatusSummary = "Cleaning selected categories...";
+            var (freed, files, skipped, updates) = await Task.Run(() => _junkService.CleanSelected(JunkCategories, CancellationToken.None));
+            foreach (var u in updates)
+            {
+                u.Category.ReclaimableBytes = u.Bytes;
+                u.Category.FileCount = u.FileCount;
+                u.Category.StatusText = u.StatusText;
+            }
+            JunkStatusSummary = $"Freed {StorageNode.FormatBytes(freed)} ({files:N0} files removed, {skipped:N0} locked files skipped).";
+            Log("CLEANER", JunkStatusSummary);
+        }
+        catch (Exception ex)
+        {
+            JunkStatusSummary = $"Clean error: {ex.Message}";
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isJunkBusy, 0);
+        }
+    }
+
+    private async void LoadStartupItems()
+    {
+        try
+        {
+            var items = await Task.Run(() => _startupService.ScanAllStartupItems());
+            StartupItems.Clear();
+            foreach (var item in items)
+                StartupItems.Add(item);
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Startup scan failed: {ex.Message}");
+        }
+    }
+
+    private async void DisableStartupItem(StartupItem? item)
+    {
+        if (item == null) return;
+        var confirm = global::System.Windows.MessageBox.Show(
+            $"Disable startup entry '{item.Name}' and terminate active processes?",
+            "Confirm Disable & Kill",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.Yes) return;
+
+        try
+        {
+            var (ok, msg) = await Task.Run(() => _startupService.DisableAndTerminate(item));
+            Log("SENTINEL", msg);
+            if (ok) LoadStartupItems();
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Startup disable failed: {ex.Message}");
+        }
+    }
+
+    private void LoadDebloatFeatures()
+    {
+        DebloatFeatures.Clear();
+        foreach (var f in _debloatService.GetFeatures())
+            DebloatFeatures.Add(f);
+    }
+
+    private async void ToggleDebloatFeature(DebloatFeature? feature)
+    {
+        if (feature == null) return;
+        bool targetDisableState = !feature.IsDebloated;
+        try
+        {
+            string msg = await Task.Run(() => _debloatService.SetFeatureState(feature.Id, targetDisableState));
+            Log("DEBLOAT", msg);
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"Debloat toggle failed: {ex.Message}");
+        }
+        finally
+        {
+            LoadDebloatFeatures();
+        }
+    }
+
+    public void RefreshActiveView()
+    {
+        switch (ActiveTab)
+        {
+            case "Startup": LoadStartupItems(); break;
+            case "Debloat": LoadDebloatFeatures(); break;
+            case "Junk": ScanJunkAsync(); break;
+            case "Storage": StartStorageScan(); break;
+        }
+    }
+
+    public void Log(string category, string message)
+    {
+        ActivityLogs.Insert(0, new ActivityLogEntry { Category = category, Message = message });
+        while (ActivityLogs.Count > 200)
+            ActivityLogs.RemoveAt(ActivityLogs.Count - 1);
+    }
+
+    public void Dispose()
+    {
+        _pollTimer.Stop();
+        _storageCts?.Cancel();
+        _storageCts?.Dispose();
+        if (_boostService.IsBoostActive)
+            _boostService.DisableBoost();
+        _telemetryService.Dispose();
+    }
+}

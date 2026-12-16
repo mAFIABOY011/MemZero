@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-12-05T01:38:27.0767811Z",
+  "passed": true,
+  "checks": {
+    "ApiSelfTest": true,
+    "TelemetryAndRamComposition": true,
+    "FileLockService": true,
+    "MiniMonitorWindow": true
+  },
+  "bindingErrors": [],
+  "exceptions": [],
+  "selfRamMb": 131.7,
+  "handleCount": 855
+}

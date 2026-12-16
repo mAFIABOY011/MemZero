@@ -1,0 +1,336 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using MemZero.Native;
+
+namespace MemZero.Services;
+
+public class MemoryOptimizerService
+{
+    private readonly ConfigService _configService;
+
+    public static readonly HashSet<string> ImmutableWhitelist = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System",
+        "System.exe",
+        "Registry",
+        "Registry.exe",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "services.exe",
+        "lsass.exe",
+        "LsaIso.exe",
+        "svchost.exe",
+        "fontdrvhost.exe",
+        "dwm.exe",
+        "explorer.exe",
+        "sihost.exe",
+        "ctfmon.exe",
+        "MsMpEng.exe",
+        "NisSrv.exe",
+        "SecurityHealthService.exe",
+        "MpDefenderCoreService.exe",
+        "MemZero.exe"
+    };
+
+    public MemoryOptimizerService(ConfigService configService)
+    {
+        _configService = configService;
+    }
+
+    public static string? TryGetProcessImagePath(IntPtr hProcess)
+    {
+        var sb = new StringBuilder(512);
+        int size = sb.Capacity;
+        return Win32Api.QueryFullProcessImageName(hProcess, 0, sb, ref size) ? sb.ToString(0, size) : null;
+    }
+
+    public static string? TryGetProcessImagePath(int pid)
+    {
+        IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return null;
+        try
+        {
+            return TryGetProcessImagePath(hProc);
+        }
+        finally
+        {
+            Win32Api.CloseHandle(hProc);
+        }
+    }
+
+    public static bool IsProtectedProcess(string processName, int pid, string? imagePath = null)
+    {
+        if (pid <= 4 || pid == Environment.ProcessId) return true;
+        string normalized = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? processName
+            : $"{processName}.exe";
+        if (!ImmutableWhitelist.Contains(processName) && !ImmutableWhitelist.Contains(normalized))
+            return false;
+
+        string? resolvedPath = imagePath ?? TryGetProcessImagePath(pid);
+        if (string.IsNullOrEmpty(resolvedPath))
+            return true; // Fail closed if path cannot be verified
+
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string defenderDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows Defender");
+        return resolvedPath.StartsWith(winDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+               resolvedPath.StartsWith(progFiles + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrEmpty(progFilesX86) && resolvedPath.StartsWith(progFilesX86 + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) ||
+               resolvedPath.StartsWith(defenderDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool TrimProcessWorkingSet(int pid, string expectedProcessName, out string reason)
+    {
+        IntPtr hProcess = Win32Api.OpenProcess(
+            Win32Api.PROCESS_QUERY_LIMITED_INFORMATION | Win32Api.PROCESS_SET_QUOTA, false, pid);
+        if (hProcess == IntPtr.Zero)
+        {
+            reason = $"Access denied opening PID {pid} ({expectedProcessName}).";
+            return false;
+        }
+
+        try
+        {
+            string? imagePath = TryGetProcessImagePath(hProcess);
+            string liveName = !string.IsNullOrEmpty(imagePath)
+                ? Path.GetFileNameWithoutExtension(imagePath)
+                : expectedProcessName;
+
+            if (!string.Equals(liveName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"Skipped: PID {pid} identity changed ({liveName}).";
+                return false;
+            }
+
+            if (IsProtectedProcess(liveName, pid, imagePath))
+            {
+                reason = $"Blocked: {liveName} (PID {pid}) is on the immutable Windows whitelist.";
+                return false;
+            }
+
+            if (_configService.IsExcluded(liveName))
+            {
+                reason = $"Skipped: {liveName} is on the user Exclusion List.";
+                return false;
+            }
+
+            bool emptyOk = Win32Api.EmptyWorkingSet(hProcess);
+            bool setOk = Win32Api.SetProcessWorkingSetSize(hProcess, new IntPtr(-1), new IntPtr(-1));
+            if (emptyOk || setOk)
+            {
+                reason = $"Trimmed working set for {liveName} (PID {pid}).";
+                return true;
+            }
+            reason = $"Failed to trim {liveName} (Win32 error {Marshal.GetLastWin32Error()}).";
+            return false;
+        }
+        finally
+        {
+            Win32Api.CloseHandle(hProcess);
+        }
+    }
+
+    public bool KillProcessSafely(int pid, string expectedProcessName, out string reason)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            string liveName = proc.ProcessName;
+            string? imagePath = TryGetProcessImagePath(pid);
+
+            if (!string.Equals(liveName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"Blocked: PID {pid} identity changed to {liveName} (PID reuse detected).";
+                return false;
+            }
+
+            if (IsProtectedProcess(liveName, pid, imagePath))
+            {
+                reason = $"Blocked: Cannot kill protected Windows process {liveName} (PID {pid}).";
+                return false;
+            }
+
+            if (_configService.IsExcluded(liveName))
+            {
+                reason = $"Blocked: {liveName} is in your Exclusion List.";
+                return false;
+            }
+
+            proc.Kill(entireProcessTree: false);
+            reason = $"Terminated {liveName} (PID {pid}).";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = $"Failed to kill {expectedProcessName} (PID {pid}): {ex.Message}";
+            return false;
+        }
+    }
+
+    public bool SetProcessPriority(int pid, string expectedProcessName, ProcessPriorityClass priority, out string reason)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            string liveName = proc.ProcessName;
+            string? imagePath = TryGetProcessImagePath(pid);
+
+            if (!string.Equals(liveName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"Blocked: PID {pid} identity changed to {liveName}.";
+                return false;
+            }
+
+            if (IsProtectedProcess(liveName, pid, imagePath))
+            {
+                reason = $"Blocked: Cannot alter priority of protected process {liveName} (PID {pid}).";
+                return false;
+            }
+
+            proc.PriorityClass = priority;
+            reason = $"Set {liveName} (PID {pid}) priority to {priority}.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = $"Failed to set priority for {expectedProcessName} (PID {pid}): {ex.Message}";
+            return false;
+        }
+    }
+
+    public (double FreedMb, List<string> Details) QuickOptimize()
+    {
+        var details = new List<string>();
+        ulong beforeAvail = GetAvailablePhysicalBytes();
+
+        int trimmedCount = 0;
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (!IsProtectedProcess(proc.ProcessName, proc.Id) && !_configService.IsExcluded(proc.ProcessName))
+                {
+                    if (TrimProcessWorkingSet(proc.Id, proc.ProcessName, out _))
+                        trimmedCount++;
+                }
+            }
+            catch { }
+            finally
+            {
+                proc.Dispose();
+            }
+        }
+        details.Add($"Trimmed working sets of {trimmedCount} non-excluded processes.");
+
+        if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryEmptyWorkingSets))
+            details.Add("Purged system working sets via NtSetSystemInformation.");
+
+        if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryFlushModifiedList))
+            details.Add("Flushed Modified Page List.");
+
+        if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryPurgeStandbyList))
+            details.Add("Purged Standby List.");
+
+        if (FlushSystemFileCache())
+            details.Add("Trimmed System File Cache working set.");
+
+        ulong afterAvail = GetAvailablePhysicalBytes();
+        double freedMb = afterAvail > beforeAvail
+            ? (afterAvail - beforeAvail) / (1024.0 * 1024.0)
+            : 0.0;
+
+        return (Math.Round(freedMb, 1), details);
+    }
+
+    private static ulong GetAvailablePhysicalBytes()
+    {
+        var mem = new Win32Api.MEMORYSTATUSEX();
+        return Win32Api.GlobalMemoryStatusEx(mem) ? mem.ullAvailPhys : 0;
+    }
+
+    private static bool ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND cmd)
+    {
+        int commandValue = (int)cmd;
+        IntPtr ptr = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Marshal.WriteInt32(ptr, commandValue);
+            int status = Win32Api.NtSetSystemInformation(Win32Api.SystemMemoryListInformation, ptr, sizeof(int));
+            return status == 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    private static bool FlushSystemFileCache()
+    {
+        var info = new Win32Api.SYSTEM_FILECACHE_INFORMATION
+        {
+            MinimumWorkingSet = new IntPtr(-1),
+            MaximumWorkingSet = new IntPtr(-1)
+        };
+        int size = Marshal.SizeOf(info);
+        IntPtr ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(info, ptr, false);
+            int status = Win32Api.NtSetSystemInformation(Win32Api.SystemFileCacheInformation, ptr, size);
+            return status == 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    public bool PurgeStandbyList(out string reason)
+    {
+        if (ExecuteSystemMemoryListCommand(Win32Api.SYSTEM_MEMORY_LIST_COMMAND.MemoryPurgeStandbyList))
+        {
+            reason = "Purged Standby List without trimming active working sets.";
+            return true;
+        }
+        reason = "Failed to purge Standby List (requires SeProfileSingleProcessPrivilege / Administrator).";
+        return false;
+    }
+
+    public bool SetProcessSuspended(int pid, string expectedProcessName, bool suspend, out string reason)
+    {
+        if (IsProtectedProcess(expectedProcessName, pid))
+        {
+            reason = $"Blocked: {expectedProcessName} (PID {pid}) is protected by ImmutableWhitelist.";
+            return false;
+        }
+
+        IntPtr hProcess = Win32Api.OpenProcess((int)Win32Api.PROCESS_SUSPEND_RESUME, false, pid);
+        if (hProcess == IntPtr.Zero)
+        {
+            reason = $"Failed to open {expectedProcessName} (PID {pid}) with suspend/resume access.";
+            return false;
+        }
+
+        try
+        {
+            int status = suspend ? Win32Api.NtSuspendProcess(hProcess) : Win32Api.NtResumeProcess(hProcess);
+            if (status == 0)
+            {
+                reason = $"{(suspend ? "Suspended" : "Resumed")} {expectedProcessName} (PID {pid}).";
+                return true;
+            }
+            reason = $"Nt{(suspend ? "Suspend" : "Resume")}Process returned NTSTATUS 0x{status:X8}.";
+            return false;
+        }
+        finally
+        {
+            Win32Api.CloseHandle(hProcess);
+        }
+    }
+}
