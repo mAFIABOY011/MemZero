@@ -317,10 +317,55 @@ internal static class Win32Api
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
 
     public const int DWMWCP_ROUND = 2;
+    public const int DWMSBT_NONE = 1; // None (Basic Mode)
     public const int DWMSBT_MAINWINDOW = 2; // Mica
+    public const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MARGINS
+    {
+        public int cxLeftWidth;
+        public int cxRightWidth;
+        public int cyTopHeight;
+        public int cyBottomHeight;
+    }
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
+
+    public enum AccentState
+    {
+        ACCENT_DISABLED = 0,
+        ACCENT_ENABLE_GRADIENT = 1,
+        ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+        ACCENT_ENABLE_BLURBEHIND = 3,
+        ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ACCENT_POLICY
+    {
+        public AccentState AccentState;
+        public int AccentFlags;
+        public uint GradientColor;
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINDOWCOMPOSITIONATTRIBDATA
+    {
+        public int Attribute;
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    public const int WCA_ACCENT_POLICY = 19;
+
+    [DllImport("user32.dll")]
+    public static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WINDOWCOMPOSITIONATTRIBDATA data);
 
     // --- Command Line Parsing ---
     [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -551,4 +596,86 @@ internal static class Win32Api
 
     [DllImport("pdh.dll")]
     public static extern uint PdhCloseQuery(IntPtr hQuery);
+
+    // --- GDI Resource Leak Diagnostics ---
+    public const uint GR_GDIOBJECTS = 0;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+
+    // --- Process Inspector: Command Line, Affinity, I/O Priority, Authenticode ---
+    public const int ProcessCommandLineInformation = 60;
+    public const int ProcessIoPriority = 33;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetProcessAffinityMask(IntPtr hProcess, out UIntPtr lpProcessAffinityMask, out UIntPtr lpSystemAffinityMask);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtQueryInformationProcess(
+        IntPtr ProcessHandle,
+        int ProcessInformationClass,
+        IntPtr ProcessInformation,
+        int ProcessInformationLength,
+        out int ReturnLength);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtSetInformationProcess(
+        IntPtr ProcessHandle,
+        int ProcessInformationClass,
+        ref int ProcessInformation,
+        int ProcessInformationLength);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WINTRUST_FILE_INFO
+    {
+        public uint cbStruct;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string pcwszFilePath;
+        public IntPtr hFile;
+        public IntPtr pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINTRUST_DATA
+    {
+        public uint cbStruct;
+        public IntPtr pPolicyCallbackData;
+        public IntPtr pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public IntPtr pFile;
+        public uint dwStateAction;
+        public IntPtr hWVTStateData;
+        public IntPtr pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public IntPtr pSignatureSettings;
+    }
+
+    [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
+    public static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
+
+    // --- System Restore Point ---
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct RESTOREPOINTINFOW
+    {
+        public int dwEventType;
+        public int dwRestorePtType;
+        public long llSequenceNumber;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szDescription;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct STATEMGRSTATUS
+    {
+        public int nStatus;
+        public long llSequenceNumber;
+    }
+
+    [DllImport("srclient.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SRSetRestorePointW(ref RESTOREPOINTINFOW pRestorePtSpec, out STATEMGRSTATUS pSMgrStatus);
 }

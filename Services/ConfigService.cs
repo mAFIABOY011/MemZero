@@ -136,8 +136,12 @@ public class ConfigService
 
     private static void AtomicWrite(string targetPath, string content)
     {
-        string tmpPath = targetPath + ".tmp";
-        File.WriteAllText(tmpPath, content);
-        File.Move(tmpPath, targetPath, overwrite: true);
+        try
+        {
+            string tmpPath = targetPath + ".tmp";
+            File.WriteAllText(tmpPath, content);
+            File.Move(tmpPath, targetPath, overwrite: true);
+        }
+        catch { }
     }
 }

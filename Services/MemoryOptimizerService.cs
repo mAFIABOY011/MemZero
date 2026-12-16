@@ -380,4 +380,79 @@ public class MemoryOptimizerService
         details.Insert(0, $"[{mode}] Closed {closed} GPU/VRAM process(es), reclaimed ~{vramBeforeMb:F1} MB Dedicated VRAM.");
         return (closed, Math.Round(vramBeforeMb, 1), details);
     }
+
+    public bool SetProcessAffinity(int pid, string expectedProcessName, ulong mask, out string reason)
+    {
+        if (IsProtectedProcess(expectedProcessName, pid))
+        {
+            reason = $"Blocked: {expectedProcessName} is protected by ImmutableWhitelist.";
+            return false;
+        }
+        IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_SET_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero)
+        {
+            reason = $"Failed to open {expectedProcessName} (PID {pid}) for affinity update.";
+            return false;
+        }
+        try
+        {
+            bool ok = Win32Api.SetProcessAffinityMask(hProc, new UIntPtr(mask));
+            reason = ok ? $"Updated CPU affinity mask to 0x{mask:X} for {expectedProcessName}." : "SetProcessAffinityMask failed.";
+            return ok;
+        }
+        finally { Win32Api.CloseHandle(hProc); }
+    }
+
+    public bool SetProcessIoPriority(int pid, string expectedProcessName, int ioPriority, out string reason)
+    {
+        if (IsProtectedProcess(expectedProcessName, pid))
+        {
+            reason = $"Blocked: {expectedProcessName} is protected by ImmutableWhitelist.";
+            return false;
+        }
+        IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_SET_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero)
+        {
+            reason = $"Failed to open {expectedProcessName} (PID {pid}) for I/O priority update.";
+            return false;
+        }
+        try
+        {
+            int val = Math.Clamp(ioPriority, 0, 3);
+            int status = Win32Api.NtSetInformationProcess(hProc, Win32Api.ProcessIoPriority, ref val, sizeof(int));
+            reason = status == 0 ? $"Set I/O priority to {val} for {expectedProcessName}." : $"NtSetInformationProcess returned 0x{status:X8}.";
+            return status == 0;
+        }
+        finally { Win32Api.CloseHandle(hProc); }
+    }
+
+    public bool SetProcessSoftRamCap(int pid, string expectedProcessName, double capMb, out string reason)
+    {
+        if (IsProtectedProcess(expectedProcessName, pid))
+        {
+            reason = $"Blocked: {expectedProcessName} is protected by ImmutableWhitelist.";
+            return false;
+        }
+        IntPtr hProc = Win32Api.OpenProcess(Win32Api.PROCESS_SET_QUOTA, false, pid);
+        if (hProc == IntPtr.Zero)
+        {
+            reason = $"Failed to open {expectedProcessName} (PID {pid}) for RAM cap.";
+            return false;
+        }
+        try
+        {
+            if (capMb <= 0)
+            {
+                bool cleared = Win32Api.SetProcessWorkingSetSizeEx(hProc, new IntPtr(-1), new IntPtr(-1), 0);
+                reason = cleared ? $"Cleared soft RAM cap for {expectedProcessName}." : "Failed to clear soft RAM cap.";
+                return cleared;
+            }
+            long maxBytes = (long)(capMb * 1024 * 1024);
+            long minBytes = Math.Min(1024L * 1024L * 4L, maxBytes / 2);
+            bool ok = Win32Api.SetProcessWorkingSetSizeEx(hProc, new IntPtr(minBytes), new IntPtr(maxBytes), 0);
+            reason = ok ? $"Applied soft RAM cap ({capMb:F0} MB) to {expectedProcessName}." : "SetProcessWorkingSetSizeEx failed.";
+            return ok;
+        }
+        finally { Win32Api.CloseHandle(hProc); }
+    }
 }

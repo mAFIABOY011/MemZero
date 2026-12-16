@@ -85,6 +85,16 @@ public class MainViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _activeTab, value))
             {
+                if (value != "Storage")
+                {
+                    DuplicateGroups.Clear();
+                    EmptyFolders.Clear();
+                }
+                if (value != "Junk")
+                    JunkPreviewFiles.Clear();
+                if (value != "Processes")
+                    IsInspectorOpen = false;
+
                 if (value == "Processes") ApplyProcessFilter();
                 else if (value == "GpuVram") RefreshGpuAndVramCollections();
             }
@@ -145,6 +155,23 @@ public class MainViewModel : ObservableObject, IDisposable
 
     public ICommand NavigateCommand { get; }
     public event Action<int, bool>? TrayRamPercentChanged;
+    public event Action<bool>? BasicModeChanged;
+
+    private bool _isTrayIdleSleep;
+    private bool _isBasicMode;
+    public bool IsBasicMode
+    {
+        get => _isBasicMode;
+        set
+        {
+            if (SetProperty(ref _isBasicMode, value))
+            {
+                OnPropertyChanged(nameof(ModeBadgeText));
+                ApplyBasicModeState(value);
+            }
+        }
+    }
+    public string ModeBadgeText => IsBasicMode ? "Basic (Zero-GPU)" : "Liquid Glass";
 
     private string _processFooterSummary = "Processes: 0  |  Total Working Set: 0.0 MB";
     public string ProcessFooterSummary { get => _processFooterSummary; set => SetProperty(ref _processFooterSummary, value); }
@@ -157,12 +184,98 @@ public class MainViewModel : ObservableObject, IDisposable
 
     private Views.MiniMonitorWindow? _miniMonitor;
 
+    // Process Inspector Drawer, Grouped View & Leak Watch
+    private bool _isGroupedProcesses;
+    public bool IsGroupedProcesses
+    {
+        get => _isGroupedProcesses;
+        set
+        {
+            if (SetProperty(ref _isGroupedProcesses, value))
+            {
+                OnPropertyChanged(nameof(ProcessViewModeLabel));
+                ApplyProcessFilter();
+            }
+        }
+    }
+    public string ProcessViewModeLabel => IsGroupedProcesses ? "Grouped View" : "Flat View";
+
+    private bool _isInspectorOpen;
+    public bool IsInspectorOpen { get => _isInspectorOpen; set => SetProperty(ref _isInspectorOpen, value); }
+
+    private ProcessMetric? _selectedProcess;
+    public ProcessMetric? SelectedProcess
+    {
+        get => _selectedProcess;
+        set
+        {
+            if (SetProperty(ref _selectedProcess, value) && value != null && ActiveTab == "Processes")
+                InspectSelectedProcess(value);
+        }
+    }
+
+    private ProcessInspectorInfo? _inspectedProcess;
+    public ProcessInspectorInfo? InspectedProcess { get => _inspectedProcess; set => SetProperty(ref _inspectedProcess, value); }
+
+    private string _softRamCapInput = "512";
+    public string SoftRamCapInput { get => _softRamCapInput; set => SetProperty(ref _softRamCapInput, value); }
+
+    private int _selectedIoPriority = 2;
+    public int SelectedIoPriority { get => _selectedIoPriority; set => SetProperty(ref _selectedIoPriority, value); }
+
+    private string _affinityHexInput = string.Empty;
+    public string AffinityHexInput { get => _affinityHexInput; set => SetProperty(ref _affinityHexInput, value); }
+
+    private int _leakCount;
+    public int LeakCount
+    {
+        get => _leakCount;
+        set
+        {
+            if (SetProperty(ref _leakCount, value))
+                OnPropertyChanged(nameof(LeakBadgeText));
+        }
+    }
+    public string LeakBadgeText => LeakCount > 0 ? $"{LeakCount} Leak(s)" : "0 Leaks";
+
+    // Sparkline Tooltips
+    private string _ramTooltip = "RAM telemetry";
+    public string RamTooltip { get => _ramTooltip; set => SetProperty(ref _ramTooltip, value); }
+    private string _cpuTooltip = "CPU telemetry";
+    public string CpuTooltip { get => _cpuTooltip; set => SetProperty(ref _cpuTooltip, value); }
+    private string _gpuTooltip = "GPU telemetry";
+    public string GpuTooltip { get => _gpuTooltip; set => SetProperty(ref _gpuTooltip, value); }
+    private string _diskTooltip = "Disk I/O telemetry";
+    public string DiskTooltip { get => _diskTooltip; set => SetProperty(ref _diskTooltip, value); }
+    private string _netTooltip = "Network telemetry";
+    public string NetTooltip { get => _netTooltip; set => SetProperty(ref _netTooltip, value); }
+
+    public ObservableCollection<StorageNode> LargestFiles { get; } = new();
+    public ObservableCollection<DuplicateFileGroup> DuplicateGroups { get; } = new();
+    public ObservableCollection<StorageNode> EmptyFolders { get; } = new();
+    public ObservableCollection<string> JunkPreviewFiles { get; } = new();
+
+    public ICommand ToggleProcessViewModeCommand { get; }
+    public ICommand CloseInspectorCommand { get; }
+    public ICommand ApplyAffinityCommand { get; }
+    public ICommand ApplyIoPriorityCommand { get; }
+    public ICommand ApplySoftRamCapCommand { get; }
+    public ICommand FindDuplicatesCommand { get; }
+    public ICommand FindEmptyFoldersCommand { get; }
+    public ICommand ExportStorageCsvCommand { get; }
+    public ICommand PreviewJunkCommand { get; }
+    public ICommand CreateRestorePointCommand { get; }
+    public ICommand ApplyDebloatProfileCommand { get; }
+    public ICommand ExportDebloatProfileCommand { get; }
+    public ICommand ImportDebloatProfileCommand { get; }
+
     public ICommand QuickOptimizeCommand { get; }
     public ICommand PurgeStandbyCommand { get; }
     public ICommand SuspendProcessCommand { get; }
     public ICommand ResumeProcessCommand { get; }
     public ICommand RestartExplorerCommand { get; }
     public ICommand ToggleMiniMonitorCommand { get; }
+    public ICommand ToggleRenderModeCommand { get; }
     public ICommand RunApiSelfTestCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
     public ICommand CloseAllActiveGpuAppsCommand { get; }
@@ -190,9 +303,10 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand ScanJunkCommand { get; }
     public ICommand CleanJunkCommand { get; }
 
-    public MainViewModel()
+    public MainViewModel(ConfigService? configService = null)
     {
-        _configService = new ConfigService();
+        _configService = configService ?? new ConfigService();
+        _isBasicMode = _configService.Config.IsBasicMode;
         _telemetryService = new TelemetryService(_configService);
         _optimizerService = new MemoryOptimizerService(_configService);
         _startupService = new StartupSentinelService(_configService);
@@ -208,6 +322,7 @@ public class MainViewModel : ObservableObject, IDisposable
         ResumeProcessCommand = new RelayCommand(p => SetProcessSuspended(p as ProcessMetric, false));
         RestartExplorerCommand = new RelayCommand(_ => RestartExplorer());
         ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
+        ToggleRenderModeCommand = new RelayCommand(_ => IsBasicMode = !IsBasicMode);
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
         CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
@@ -230,6 +345,7 @@ public class MainViewModel : ObservableObject, IDisposable
             Config.FreeRamThresholdPercent = Math.Clamp(Config.FreeRamThresholdPercent, 5, 95);
             Config.AutoOptimizeIntervalMinutes = Math.Max(1, Config.AutoOptimizeIntervalMinutes);
             _configService.SaveConfig();
+            ApplyStartupTask(Config.StartWithWindows);
             Log("SETTINGS", "Configuration saved to %ProgramData%\\MemZero\\config.json.");
         });
 
@@ -251,6 +367,20 @@ public class MainViewModel : ObservableObject, IDisposable
         ScanJunkCommand = new RelayCommand(_ => ScanJunkAsync());
         CleanJunkCommand = new RelayCommand(_ => CleanJunkAsync());
 
+        ToggleProcessViewModeCommand = new RelayCommand(_ => IsGroupedProcesses = !IsGroupedProcesses);
+        CloseInspectorCommand = new RelayCommand(_ => IsInspectorOpen = false);
+        ApplyAffinityCommand = new RelayCommand(_ => ApplyAffinity());
+        ApplyIoPriorityCommand = new RelayCommand(_ => ApplyIoPriority());
+        ApplySoftRamCapCommand = new RelayCommand(_ => ApplySoftRamCap());
+        FindDuplicatesCommand = new RelayCommand(_ => RunDuplicateScanAsync());
+        FindEmptyFoldersCommand = new RelayCommand(_ => RunEmptyFolderScan());
+        ExportStorageCsvCommand = new RelayCommand(_ => ExportStorageCsv());
+        PreviewJunkCommand = new RelayCommand(_ => PreviewJunkFiles());
+        CreateRestorePointCommand = new RelayCommand(_ => CreateRestorePointAsync());
+        ApplyDebloatProfileCommand = new RelayCommand(p => ApplyDebloatProfile(p?.ToString() ?? "Balanced"));
+        ExportDebloatProfileCommand = new RelayCommand(_ => ExportDebloatProfile());
+        ImportDebloatProfileCommand = new RelayCommand(_ => ImportDebloatProfile());
+
         var privs = PrivilegeService.EnableRequiredPrivileges();
         foreach (var kv in privs)
             Log("PRIVILEGE", $"{kv.Key}: {(kv.Value ? "Enabled" : "Denied")}");
@@ -267,9 +397,88 @@ public class MainViewModel : ObservableObject, IDisposable
         LoadStartupItems();
         LoadDebloatFeatures();
 
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_isBasicMode ? 3 : 1) };
         _pollTimer.Tick += async (_, _) => await PollTickAsync();
         _pollTimer.Start();
+    }
+
+    private void ApplyBasicModeState(bool isBasic)
+    {
+        Config.IsBasicMode = isBasic;
+        _configService.SaveConfig();
+
+        if (!_isTrayIdleSleep)
+            _pollTimer.Interval = TimeSpan.FromSeconds(isBasic ? 3 : 1);
+
+        if (isBasic)
+            SelfTrim();
+
+        BasicModeChanged?.Invoke(isBasic);
+        Log("MODE", isBasic ? "Switched to Basic (Zero-GPU) Mode." : "Switched to Liquid Glass Mode.");
+    }
+
+    public void SetTrayIdleSleep(bool hideToTray)
+    {
+        bool shouldSleep = hideToTray && (_miniMonitor == null || !_miniMonitor.IsVisible);
+        if (_isTrayIdleSleep == shouldSleep) return;
+        _isTrayIdleSleep = shouldSleep;
+
+        if (shouldSleep)
+        {
+            SelfTrim();
+            if (!Config.AutoOptimizeByThreshold && !Config.AutoOptimizeByInterval)
+            {
+                _pollTimer.Stop();
+            }
+            else
+            {
+                _pollTimer.Interval = TimeSpan.FromSeconds(5);
+                if (!_pollTimer.IsEnabled) _pollTimer.Start();
+            }
+        }
+        else
+        {
+            _pollTimer.Interval = TimeSpan.FromSeconds(IsBasicMode ? 3 : 1);
+            if (!_pollTimer.IsEnabled) _pollTimer.Start();
+            _ = PollTickAsync();
+        }
+    }
+
+    public static void SelfTrim()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, false);
+            using var proc = Process.GetCurrentProcess();
+            Native.Win32Api.EmptyWorkingSet(proc.Handle);
+        }
+        catch { }
+    }
+
+    private void ApplyStartupTask(bool enable)
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exePath)) return;
+
+            var psi = new ProcessStartInfo("schtasks.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = enable
+                    ? $"/Create /TN \"MemZeroAutoStart\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F"
+                    : "/Delete /TN \"MemZeroAutoStart\" /F"
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(3000);
+        }
+        catch (Exception ex)
+        {
+            Log("WARN", $"Startup task update failed: {ex.Message}");
+        }
     }
 
     private async Task PollTickAsync()
@@ -277,19 +486,30 @@ public class MainViewModel : ObservableObject, IDisposable
         if (Interlocked.Exchange(ref _isPolling, 1) == 1) return;
         try
         {
+            if (_isTrayIdleSleep)
+            {
+                var lightSys = await Task.Run(() => _telemetryService.PollLightMemoryOnly());
+                System = lightSys;
+                TrayRamPercentChanged?.Invoke((int)Math.Round(lightSys.RamPercent), Config.UseLiveRamTrayIcon);
+                CheckAutoOptimization(lightSys);
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
-            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot());
+            bool includePdh = !IsBasicMode || ActiveTab == "GpuVram";
+            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot(includePdh));
             sw.Stop();
             System = sys;
             _allProcesses = procs;
 
             TrayRamPercentChanged?.Invoke((int)Math.Round(sys.RamPercent), Config.UseLiveRamTrayIcon);
 
-            var (selfMb, handles) = DiagnosticsService.GetSelfMetrics();
-            DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}";
+            var (selfMb, handles, gdi) = DiagnosticsService.GetSelfMetrics();
+            DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}  |  GDI: {gdi}";
 
             UpdateSparklines(sys);
             UpdateTopRamConsumers(procs);
+            LeakCount = procs.Count(p => p.IsLeakWarning);
             if (ActiveTab == "Processes")
                 ApplyProcessFilter();
             else if (ActiveTab == "GpuVram")
@@ -319,6 +539,16 @@ public class MainViewModel : ObservableObject, IDisposable
         UpdateSparklineBuffer(_gpuSparkline, _gpuHistory, 100);
         UpdateSparklineBuffer(_diskSparkline, _diskHistory, Math.Max(10, _diskHistory.Max()));
         UpdateSparklineBuffer(_netSparkline, _netHistory, Math.Max(100, _netHistory.Max()));
+
+        string ts = DateTime.Now.ToString("HH:mm:ss");
+        var topRam = _allProcesses.OrderByDescending(p => p.RamMb).FirstOrDefault();
+        var topCpu = _allProcesses.OrderByDescending(p => p.CpuPercent).FirstOrDefault();
+        var topGpu = _allProcesses.OrderByDescending(p => p.GpuPercent).FirstOrDefault();
+        RamTooltip = $"{ts}  •  {sys.RamPercent:F0}% ({sys.UsedRamGb:F1} GB)  •  Top: {topRam?.Name ?? "-"} ({topRam?.RamMb ?? 0:F0} MB)";
+        CpuTooltip = $"{ts}  •  {sys.CpuPercent:F1}%  •  Top: {topCpu?.Name ?? "-"} ({topCpu?.CpuPercent ?? 0:F1}%)";
+        GpuTooltip = $"{ts}  •  {sys.GpuPercent:F1}% ({sys.UsedVramGb:F2} GB VRAM)  •  Top: {topGpu?.Name ?? "-"}";
+        DiskTooltip = $"{ts}  •  {sys.DiskIoMbPerSec:F2} MB/s total disk I/O";
+        NetTooltip = $"{ts}  •  {sys.NetworkKbPerSec:F1} KB/s across active NICs";
     }
 
     private static void PushSample(Queue<double> q, double val)
@@ -357,42 +587,82 @@ public class MainViewModel : ObservableObject, IDisposable
     private void ApplyProcessFilter()
     {
         string q = SearchQuery.Trim();
-        var desired = string.IsNullOrEmpty(q)
+        var baseDesired = string.IsNullOrEmpty(q)
             ? _allProcesses
             : _allProcesses.Where(p =>
                 p.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 p.Pid.ToString().Contains(q)).ToList();
 
-        var desiredByPid = desired.ToDictionary(p => p.Pid);
-
-        for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
+        List<ProcessMetric> desired;
+        if (IsGroupedProcesses)
         {
-            if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid))
-                FilteredProcesses.RemoveAt(i);
+            desired = baseDesired
+                .GroupBy(p => ConfigService.NormalizeName(p.Name), StringComparer.OrdinalIgnoreCase)
+                .Select(g =>
+                {
+                    var first = g.First();
+                    int count = g.Count();
+                    return new ProcessMetric
+                    {
+                        Pid = first.Pid,
+                        Name = count > 1 ? $"{g.Key} ({count})" : g.Key,
+                        InstanceCount = count,
+                        RamMb = Math.Round(g.Sum(x => x.RamMb), 1),
+                        CpuPercent = Math.Round(Math.Clamp(g.Sum(x => x.CpuPercent), 0, 100), 1),
+                        GpuPercent = Math.Round(Math.Clamp(g.Sum(x => x.GpuPercent), 0, 100), 1),
+                        DedicatedVramMb = Math.Round(g.Sum(x => x.DedicatedVramMb), 1),
+                        SharedVramMb = Math.Round(g.Sum(x => x.SharedVramMb), 1),
+                        DiskIoMbPerSec = Math.Round(g.Sum(x => x.DiskIoMbPerSec), 2),
+                        TcpUdpCount = g.Sum(x => x.TcpUdpCount),
+                        IsProtected = g.Any(x => x.IsProtected),
+                        IsExcluded = g.All(x => x.IsExcluded),
+                        IsLeakWarning = g.Any(x => x.IsLeakWarning)
+                    };
+                })
+                .OrderByDescending(p => p.RamMb)
+                .ToList();
+
+            FilteredProcesses.Clear();
+            foreach (var item in desired) FilteredProcesses.Add(item);
+        }
+        else
+        {
+            desired = baseDesired;
+            var desiredByPid = desired.ToDictionary(p => p.Pid);
+
+            for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
+            {
+                if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid) || FilteredProcesses[i].InstanceCount > 1)
+                    FilteredProcesses.RemoveAt(i);
+            }
+
+            var existingByPid = FilteredProcesses.ToDictionary(p => p.Pid);
+            foreach (var fresh in desired)
+            {
+                if (existingByPid.TryGetValue(fresh.Pid, out var existing))
+                {
+                    existing.Name = fresh.Name;
+                    existing.RamMb = fresh.RamMb;
+                    existing.CpuPercent = fresh.CpuPercent;
+                    existing.GpuPercent = fresh.GpuPercent;
+                    existing.DedicatedVramMb = fresh.DedicatedVramMb;
+                    existing.SharedVramMb = fresh.SharedVramMb;
+                    existing.TcpUdpCount = fresh.TcpUdpCount;
+                    existing.DiskIoMbPerSec = fresh.DiskIoMbPerSec;
+                    existing.NetworkKbPerSec = fresh.NetworkKbPerSec;
+                    existing.IsProtected = fresh.IsProtected;
+                    existing.IsExcluded = fresh.IsExcluded;
+                    existing.IsLeakWarning = fresh.IsLeakWarning;
+                }
+                else
+                {
+                    FilteredProcesses.Add(fresh);
+                }
+            }
         }
 
-        var existingByPid = FilteredProcesses.ToDictionary(p => p.Pid);
-        foreach (var fresh in desired)
-        {
-            if (existingByPid.TryGetValue(fresh.Pid, out var existing))
-            {
-                existing.Name = fresh.Name;
-                existing.RamMb = fresh.RamMb;
-                existing.CpuPercent = fresh.CpuPercent;
-                existing.GpuPercent = fresh.GpuPercent;
-                existing.DiskIoMbPerSec = fresh.DiskIoMbPerSec;
-                existing.NetworkKbPerSec = fresh.NetworkKbPerSec;
-                existing.IsProtected = fresh.IsProtected;
-                existing.IsExcluded = fresh.IsExcluded;
-            }
-            else
-            {
-                FilteredProcesses.Add(fresh);
-            }
-        }
-
-        double totalMb = desired.Sum(p => p.RamMb);
-        ProcessFooterSummary = $"Processes: {desired.Count}  |  Total Working Set: {totalMb:N1} MB";
+        double totalMb = baseDesired.Sum(p => p.RamMb);
+        ProcessFooterSummary = $"Processes: {baseDesired.Count} ({desired.Count} rows)  |  Total Working Set: {totalMb:N1} MB  |  {LeakBadgeText}";
     }
 
     public void ToggleMiniMonitor()
@@ -900,6 +1170,130 @@ public class MainViewModel : ObservableObject, IDisposable
             case "Junk": ScanJunkAsync(); break;
             case "Storage": StartStorageScan(); break;
         }
+    }
+
+    public void InspectSelectedProcess(ProcessMetric proc)
+    {
+        _ = Task.Run(() =>
+        {
+            var info = TelemetryService.InspectProcess(proc.Pid, proc.Name);
+            global::System.Windows.Application.Current.Dispatcher.Invoke(() =>
+            {
+                InspectedProcess = info;
+                AffinityHexInput = $"0x{info.AffinityMask:X}";
+                IsInspectorOpen = true;
+            });
+        });
+    }
+
+    private void ApplyAffinity()
+    {
+        if (InspectedProcess == null) return;
+        string raw = AffinityHexInput.Trim().Replace("0x", "", StringComparison.OrdinalIgnoreCase);
+        if (!ulong.TryParse(raw, global::System.Globalization.NumberStyles.HexNumber, null, out ulong mask) || mask == 0)
+        {
+            Log("WARN", "Invalid hex CPU affinity mask.");
+            return;
+        }
+        if (_optimizerService.SetProcessAffinity(InspectedProcess.Pid, InspectedProcess.Name, mask, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    private void ApplyIoPriority()
+    {
+        if (InspectedProcess == null) return;
+        if (_optimizerService.SetProcessIoPriority(InspectedProcess.Pid, InspectedProcess.Name, SelectedIoPriority, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    private void ApplySoftRamCap()
+    {
+        if (InspectedProcess == null) return;
+        if (!double.TryParse(SoftRamCapInput, out double capMb))
+        {
+            Log("WARN", "Invalid Soft RAM Cap MB value.");
+            return;
+        }
+        if (_optimizerService.SetProcessSoftRamCap(InspectedProcess.Pid, InspectedProcess.Name, capMb, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    private async void RunDuplicateScanAsync()
+    {
+        if (StorageRoots.Count == 0) { Log("STORAGE", "Run a Storage Scan first."); return; }
+        var root = StorageRoots[0];
+        Log("STORAGE", "Scanning for duplicate files (>1 MB)...");
+        var dups = await Task.Run(() => StorageAnalyzerService.FindDuplicates(root));
+        DuplicateGroups.Clear();
+        foreach (var d in dups) DuplicateGroups.Add(d);
+        Log("STORAGE", $"Found {dups.Count} duplicate file group(s).");
+        SelfTrim();
+    }
+
+    private void RunEmptyFolderScan()
+    {
+        if (StorageRoots.Count == 0) { Log("STORAGE", "Run a Storage Scan first."); return; }
+        var empty = StorageAnalyzerService.FindEmptyFolders(StorageRoots[0]);
+        EmptyFolders.Clear();
+        foreach (var e in empty) EmptyFolders.Add(e);
+        Log("STORAGE", $"Found {empty.Count} empty folder(s).");
+    }
+
+    private void ExportStorageCsv()
+    {
+        if (StorageRoots.Count == 0) { Log("STORAGE", "Run a Storage Scan first."); return; }
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "CSV Files|*.csv", FileName = "MemZero_Storage_Report.csv" };
+        if (dlg.ShowDialog() != true) return;
+        StorageAnalyzerService.ExportCsv(StorageRoots[0], dlg.FileName);
+        Log("STORAGE", $"Exported CSV report to {dlg.FileName}");
+    }
+
+    private void PreviewJunkFiles()
+    {
+        var files = _junkService.PreviewFiles(JunkCategories, 200);
+        JunkPreviewFiles.Clear();
+        foreach (var (fp, sz) in files)
+            JunkPreviewFiles.Add($"{StorageNode.FormatBytes(sz),10}  {fp}");
+        Log("JUNK", $"Dry-run preview: {files.Count} file(s) matched.");
+    }
+
+    private async void CreateRestorePointAsync()
+    {
+        Log("DEBLOAT", "Creating Windows System Restore Point...");
+        var (ok, msg) = await Task.Run(() => DebloatService.CreateSystemRestorePoint());
+        Log(ok ? "DEBLOAT" : "WARN", msg);
+    }
+
+    private void ApplyDebloatProfile(string profileName)
+    {
+        var logs = _debloatService.ApplyProfile(profileName);
+        foreach (var l in logs) Log("DEBLOAT", l);
+        LoadDebloatFeatures();
+    }
+
+    private void ExportDebloatProfile()
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "JSON Profile|*.json", FileName = "memzero_debloat_profile.json" };
+        if (dlg.ShowDialog() != true) return;
+        File.WriteAllText(dlg.FileName, _debloatService.ExportProfileJson());
+        Log("DEBLOAT", $"Exported debloat profile to {dlg.FileName}");
+    }
+
+    private void ImportDebloatProfile()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "JSON Profile|*.json", CheckFileExists = true };
+        if (dlg.ShowDialog() != true) return;
+        var map = _debloatService.ParseProfileJson(File.ReadAllText(dlg.FileName));
+        if (map == null) { Log("WARN", "Invalid JSON profile."); return; }
+        foreach (var kv in map)
+            Log("DEBLOAT", _debloatService.SetFeatureState(kv.Key, kv.Value));
+        LoadDebloatFeatures();
     }
 
     public void Log(string category, string message)

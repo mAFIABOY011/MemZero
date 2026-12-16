@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using MemZero.Models;
 using MemZero.Native;
 using Microsoft.Win32;
@@ -59,6 +60,30 @@ public class DebloatService
                 Description = "Disables XblAuthManager, XblGameSave, XboxNetApiSvc, and XboxGipSvc.",
                 Category = "Gaming Services",
                 IsDebloated = XboxServices.All(IsServiceDisabledOrMissing)
+            },
+            new()
+            {
+                Id = "taskbar_end_task",
+                Title = "Taskbar Right-Click End Task",
+                Description = "Enables Windows 11 Taskbar developer End Task option on right-click.",
+                Category = "Desktop Shell",
+                IsDebloated = IsHkcuDwordOne(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask")
+            },
+            new()
+            {
+                Id = "start_ads",
+                Title = "Disable Start Menu Ads / ConsumerFeatures",
+                Description = "Disables Windows Consumer Features & suggested Start apps.",
+                Category = "Privacy & Telemetry",
+                IsDebloated = IsRegistryDwordOne(@"SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures")
+            },
+            new()
+            {
+                Id = "do_p2p",
+                Title = "Disable Delivery Optimization P2P",
+                Description = "Sets Delivery Optimization DODownloadMode=0 (HTTP only, no P2P upload).",
+                Category = "Network & Updates",
+                IsDebloated = IsRegistryDwordZero(@"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode")
             }
         };
     }
@@ -71,8 +96,59 @@ public class DebloatService
             "widgets" => ToggleWidgets(disableFeature),
             "copilot_ai" => ToggleCopilotAi(disableFeature),
             "xbox" => ToggleXbox(disableFeature),
+            "taskbar_end_task" => ToggleTaskbarEndTask(disableFeature),
+            "start_ads" => ToggleStartAds(disableFeature),
+            "do_p2p" => ToggleDeliveryOptP2p(disableFeature),
             _ => "Unknown feature ID."
         };
+    }
+
+    public static (bool Success, string Message) CreateSystemRestorePoint(string description = "MemZero Pre-Debloat Restore Point")
+    {
+        try
+        {
+            var info = new Win32Api.RESTOREPOINTINFOW
+            {
+                dwEventType = 100, // BEGIN_SYSTEM_CHANGE
+                dwRestorePtType = 12, // MODIFY_SETTINGS
+                szDescription = description
+            };
+            bool ok = Win32Api.SRSetRestorePointW(ref info, out var status);
+            return ok
+                ? (true, $"Created System Restore Point (seq {status.llSequenceNumber}).")
+                : (false, $"SRSetRestorePointW returned status {status.nStatus} (may require System Protection enabled).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Restore Point failed: {ex.Message}");
+        }
+    }
+
+    public List<string> ApplyProfile(string profileName)
+    {
+        var ids = profileName switch
+        {
+            "Minimal" => new[] { "telemetry", "start_ads" },
+            "Balanced" => new[] { "telemetry", "widgets", "start_ads", "do_p2p", "taskbar_end_task" },
+            "Aggressive" => new[] { "telemetry", "widgets", "copilot_ai", "xbox", "taskbar_end_task", "start_ads", "do_p2p" },
+            _ => Array.Empty<string>()
+        };
+        var logs = new List<string>();
+        foreach (string id in ids)
+            logs.Add(SetFeatureState(id, true));
+        return logs;
+    }
+
+    public string ExportProfileJson()
+    {
+        var dict = GetFeatures().ToDictionary(f => f.Id, f => f.IsDebloated);
+        return JsonSerializer.Serialize(dict, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    public Dictionary<string, bool>? ParseProfileJson(string json)
+    {
+        try { return JsonSerializer.Deserialize<Dictionary<string, bool>>(json); }
+        catch { return null; }
     }
 
     private string ToggleTelemetry(bool disable)
@@ -328,6 +404,46 @@ public class DebloatService
     {
         using var key = root.CreateSubKey(path, true);
         key?.SetValue(name, value, RegistryValueKind.DWord);
+    }
+
+    private string ToggleTaskbarEndTask(bool enable)
+    {
+        const string path = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings";
+        using var key = Registry.CurrentUser.CreateSubKey(path, true);
+        key?.SetValue("TaskbarEndTask", enable ? 1 : 0, RegistryValueKind.DWord);
+        return enable ? "Enabled Taskbar Right-Click End Task." : "Disabled Taskbar Right-Click End Task.";
+    }
+
+    private string ToggleStartAds(bool disable)
+    {
+        const string path = @"SOFTWARE\Policies\Microsoft\Windows\CloudContent";
+        if (disable)
+        {
+            BackupRegistryValue(path, "DisableWindowsConsumerFeatures");
+            SetRegistryDword(Registry.LocalMachine, path, "DisableWindowsConsumerFeatures", 1);
+            return "Disabled Start Menu Ads / ConsumerFeatures (backup saved).";
+        }
+        RestoreRegistryValue(Registry.LocalMachine, path, "DisableWindowsConsumerFeatures");
+        return "Restored Start Menu ConsumerFeatures.";
+    }
+
+    private string ToggleDeliveryOptP2p(bool disable)
+    {
+        const string path = @"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
+        if (disable)
+        {
+            BackupRegistryValue(path, "DODownloadMode");
+            SetRegistryDword(Registry.LocalMachine, path, "DODownloadMode", 0);
+            return "Disabled Delivery Optimization P2P (DODownloadMode=0, backup saved).";
+        }
+        RestoreRegistryValue(Registry.LocalMachine, path, "DODownloadMode");
+        return "Restored Delivery Optimization P2P.";
+    }
+
+    private static bool IsHkcuDwordOne(string path, string name)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(path, false);
+        return key?.GetValue(name) is int val && val == 1;
     }
 
     private static bool IsRegistryDwordZero(string path, string name)

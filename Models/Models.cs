@@ -65,12 +65,16 @@ public class ProcessMetric : ObservableObject
     private int _tcpUdpCount;
     private double _dedicatedVramMb;
     private double _sharedVramMb;
-    public bool IsLeakWarning { get => _isLeakWarning; set => SetProperty(ref _isLeakWarning, value); }
+    private int _instanceCount = 1;
+    private string? _imagePath;
+    public bool IsLeakWarning { get => _isLeakWarning; set { if (SetProperty(ref _isLeakWarning, value)) OnPropertyChanged(nameof(GpuStatusLabel)); } }
     public int TcpUdpCount { get => _tcpUdpCount; set => SetProperty(ref _tcpUdpCount, value); }
+    public int InstanceCount { get => _instanceCount; set => SetProperty(ref _instanceCount, value); }
+    public string? ImagePath { get => _imagePath; set => SetProperty(ref _imagePath, value); }
     public double DedicatedVramMb { get => _dedicatedVramMb; set { if (SetProperty(ref _dedicatedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
     public double SharedVramMb { get => _sharedVramMb; set { if (SetProperty(ref _sharedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
     public double TotalVramMb => Math.Round(_dedicatedVramMb + _sharedVramMb, 1);
-    public string GpuStatusLabel => IsProtected ? "Protected" : IsExcluded ? "Excluded" : "Closable";
+    public string GpuStatusLabel => IsLeakWarning ? "Leak" : IsProtected ? "Protected" : IsExcluded ? "Excluded" : "Closable";
 
     public int Pid { get => _pid; set => SetProperty(ref _pid, value); }
     public string Name { get => _name; set => SetProperty(ref _name, value); }
@@ -119,7 +123,19 @@ public class StartupItem : ObservableObject
     private StartupSourceType _sourceType;
     private string _sourceLabel = string.Empty;
     private bool _isRunning;
+    private bool _isStartupEnabled = true;
     private int? _activePid;
+
+    public bool IsStartupEnabled
+    {
+        get => _isStartupEnabled;
+        set
+        {
+            if (SetProperty(ref _isStartupEnabled, value))
+                OnPropertyChanged(nameof(StartupToggleLabel));
+        }
+    }
+    public string StartupToggleLabel => IsStartupEnabled ? "Disable & Kill" : "Re-Enable";
 
     public string Name { get => _name; set => SetProperty(ref _name, value); }
     public string Command { get => _command; set => SetProperty(ref _command, value); }
@@ -167,6 +183,24 @@ public class AppConfig
     public int AutoOptimizeIntervalMinutes { get; set; } = 15;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool UseLiveRamTrayIcon { get; set; } = true;
+    public bool IsBasicMode { get; set; } = false;
+    public bool StartWithWindows { get; set; } = false;
+}
+
+public sealed record SparklineSample(DateTime Timestamp, double Value, string TopConsumer);
+
+public sealed class ProcessInspectorInfo
+{
+    public int Pid { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string FullPath { get; init; } = "Protected / Unavailable";
+    public string CommandLine { get; init; } = "Protected / Unavailable";
+    public string DigitalSignature { get; init; } = "Unknown";
+    public List<string> Endpoints { get; init; } = new();
+    public ulong AffinityMask { get; init; }
+    public ulong SystemAffinityMask { get; init; }
+    public int IoPriority { get; init; } = 2;
+    public bool IsProtected { get; init; }
 }
 
 public record RegistryBackupValue(int Kind, int? DwordValue, string? StringValue);

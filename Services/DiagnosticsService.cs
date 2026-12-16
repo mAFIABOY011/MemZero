@@ -74,18 +74,20 @@ public sealed class DiagnosticsService
         catch { }
     }
 
-    public static (double PrivateMb, uint HandleCount) GetSelfMetrics()
+    public static (double PrivateMb, uint HandleCount, uint GdiCount) GetSelfMetrics()
     {
         double privateMb = 0;
         uint handles = 0;
+        uint gdi = 0;
         try
         {
             using var proc = Process.GetCurrentProcess();
             privateMb = Math.Round(proc.PrivateMemorySize64 / (1024.0 * 1024.0), 1);
             Win32Api.GetProcessHandleCount(proc.Handle, out handles);
+            gdi = Win32Api.GetGuiResources(proc.Handle, Win32Api.GR_GDIOBJECTS);
         }
         catch { }
-        return (privateMb, handles);
+        return (privateMb, handles, gdi);
     }
 
     public static void OpenLogFolder()
