@@ -165,7 +165,7 @@ public partial class App : System.Windows.Application
                     await Task.Delay(250);
                     var insp = TelemetryService.InspectProcess(dummy.Id, "cmd");
                     bool inspOk = insp.FullPath.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase) &&
-                                  (insp.DigitalSignature is "Verified" or "Unsigned") &&
+                                  (insp.DigitalSignature is "ValidEmbedded" or "ValidCatalog" or "Unsigned") &&
                                   insp.AffinityMask > 0;
                     bool affOk = optSvc.SetProcessAffinity(dummy.Id, "cmd", 1, out _);
                     bool capOk = optSvc.SetProcessSoftRamCap(dummy.Id, "cmd", 256, out _);
@@ -183,13 +183,49 @@ public partial class App : System.Windows.Application
                 }
             }
 
-            // Grouped-by-App Toggle + Leak Watch + Sparkline Tooltip
+            // Grouped-by-App & Tree Toggle + Leak Watch + Sparkline Tooltip
             _viewModel.ActiveTab = "Processes";
-            _viewModel.IsGroupedProcesses = true;
+            _viewModel.ProcessViewMode = "Grouped";
             bool groupedOk = _viewModel.FilteredProcesses.Count > 0;
-            _viewModel.IsGroupedProcesses = false;
+            _viewModel.ProcessViewMode = "Tree";
+            bool treeOk = _viewModel.FilteredProcesses.Count > 0;
+            _viewModel.ProcessViewMode = "Flat";
             bool flatOk = _viewModel.FilteredProcesses.Count > 0;
-            checks["GroupedProcessToggle"] = groupedOk && flatOk;
+            checks["GroupedProcessToggle"] = groupedOk && treeOk && flatOk;
+
+            // Check 19: CatalogSignatureSelfCheck
+            checks["CatalogSignatureSelfCheck"] = TelemetryService.VerifyExecutableTrust(@"C:\Windows\System32\cmd.exe") == SignatureStatus.ValidCatalog;
+
+            // Check 20: SingleSyscallProcessParity
+            var selfProc = _viewModel.FilteredProcesses.FirstOrDefault(p => p.Pid == Environment.ProcessId);
+            checks["SingleSyscallProcessParity"] = selfProc != null && selfProc.RamMb > 0 && selfProc.CreateTime > 0 && groupedOk && treeOk && flatOk;
+
+            // Check 21: DxgiAdapterLuidProbe
+            var dxgiList = DxgiAdapterTelemetry.EnumerateHardwareGpus();
+            checks["DxgiAdapterLuidProbe"] = dxgiList != null && _viewModel.System.UsedVramGb >= 0;
+
+            // Check 22: IslcDualGuardLogic + ActiveResponsivenessGovernor
+            var mockMemList = new Win32Api.SYSTEM_MEMORY_LIST_INFORMATION
+            {
+                FreePageCount = new UIntPtr(1500UL * 256UL), // ~1500 MB
+                ZeroPageCount = UIntPtr.Zero,
+                PageCountByPriority = [new UIntPtr(2048UL * 256UL), UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero]
+            };
+            var mockHealthyMem = new Win32Api.SYSTEM_MEMORY_LIST_INFORMATION
+            {
+                FreePageCount = new UIntPtr(6000UL * 256UL), // ~6000 MB
+                ZeroPageCount = UIntPtr.Zero,
+                PageCountByPriority = [new UIntPtr(2048UL * 256UL), UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero, UIntPtr.Zero]
+            };
+            bool islcHealthyFalse = !MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockHealthyMem, 4096, 1024, 3500, DateTime.UtcNow.AddMinutes(-5), TimeSpan.FromSeconds(30));
+            bool islcCooldownFalse = !MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockMemList, 4096, 1024, 3500, DateTime.UtcNow.AddSeconds(-5), TimeSpan.FromSeconds(30));
+            bool islcBreachTrue = MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(mockMemList, 4096, 1024, 3500, DateTime.UtcNow.AddMinutes(-5), TimeSpan.FromSeconds(30));
+            using (var gov = new ActiveResponsivenessGovernor { ConsecutiveTicksRequired = 1 })
+            {
+                var fgSnap = new List<ProcessMetric> { new() { Pid = Environment.ProcessId, Name = "MemZero", CpuPercent = 95.0, CreateTime = selfProc?.CreateTime ?? 1 } };
+                gov.EvaluateTick(95.0, fgSnap, (_, _) => false, applyEcoQos: false, overrideForegroundPid: Environment.ProcessId);
+                checks["IslcDualGuardLogic"] = islcHealthyFalse && islcCooldownFalse && islcBreachTrue && gov.RestrainedCount == 0;
+            }
 
             var t0 = DateTime.UtcNow;
             bool leakTrue = TelemetryService.EvaluateLeakSlope([(t0, 100), (t0.AddMinutes(3), 120), (t0.AddMinutes(6), 145), (t0.AddMinutes(9), 170)]);
@@ -315,6 +351,13 @@ public partial class App : System.Windows.Application
             passed = allPassed,
             checks,
             benchmark,
+            tickLatencyMs = _viewModel?.LastTickLatencyMs ?? 0,
+            dxgiAdapters = DxgiAdapterTelemetry.EnumerateHardwareGpus().Select(a => new
+            {
+                a.Name,
+                dedicatedGb = Math.Round(a.DedicatedTotalBytes / (1024.0 * 1024.0 * 1024.0), 2),
+                wddmBudgetGb = Math.Round(a.LocalBudgetBytes / (1024.0 * 1024.0 * 1024.0), 2)
+            }),
             geometryIssues,
             bindingErrors = bindingListener.Errors,
             exceptions,

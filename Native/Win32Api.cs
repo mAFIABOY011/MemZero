@@ -5,7 +5,7 @@ using System.Text;
 
 namespace MemZero.Native;
 
-internal static class Win32Api
+public static class Win32Api
 {
     // --- Process & Memory APIs ---
     public const int PROCESS_QUERY_INFORMATION = 0x0400;
@@ -102,8 +102,46 @@ internal static class Win32Api
     public static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX lpBuffer);
 
     // --- NT Memory List APIs ---
+    public const int SystemProcessInformation = 5;
     public const int SystemFileCacheInformation = 21;
     public const int SystemMemoryListInformation = 80;
+    public const int SystemFileCacheInformationEx = 81;
+    public const int SystemCombinePhysicalMemoryInformation = 130;
+    public const int SystemRegistryReconciliationInformation = 155;
+    public const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MEMORY_COMBINE_INFORMATION_EX
+    {
+        public IntPtr Handle;
+        public UIntPtr PagesCombined;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 0x100)]
+    public struct SYSTEM_PROCESS_INFORMATION_X64
+    {
+        [FieldOffset(0x00)] public uint NextEntryOffset;
+        [FieldOffset(0x04)] public uint NumberOfThreads;
+        [FieldOffset(0x08)] public long WorkingSetPrivateSize;
+        [FieldOffset(0x10)] public uint HardFaultCount;
+        [FieldOffset(0x18)] public ulong CycleTime;
+        [FieldOffset(0x20)] public long CreateTime;
+        [FieldOffset(0x28)] public long UserTime;
+        [FieldOffset(0x30)] public long KernelTime;
+        [FieldOffset(0x38)] public ushort ImageNameLength;
+        [FieldOffset(0x3A)] public ushort ImageNameMaxLength;
+        [FieldOffset(0x40)] public IntPtr ImageNameBuffer;
+        [FieldOffset(0x48)] public int BasePriority;
+        [FieldOffset(0x50)] public IntPtr UniqueProcessId;
+        [FieldOffset(0x58)] public IntPtr InheritedFromUniqueProcessId;
+        [FieldOffset(0x60)] public uint HandleCount;
+        [FieldOffset(0x64)] public uint SessionId;
+        [FieldOffset(0x90)] public UIntPtr WorkingSetSize;
+        [FieldOffset(0xC8)] public UIntPtr PrivatePageCount;
+        [FieldOffset(0xE8)] public long ReadTransferCount;
+        [FieldOffset(0xF0)] public long WriteTransferCount;
+    }
 
     public enum SYSTEM_MEMORY_LIST_COMMAND
     {
@@ -771,4 +809,131 @@ internal static class Win32Api
         int cxDesired,
         int cyDesired,
         uint Flags);
+
+    // --- Phase 2: NT Memory, EcoQoS, Window Close, Governor & Catalog Trust ---
+    [DllImport("ntdll.dll")]
+    public static extern int NtSetSystemInformation(int SystemInformationClass, ref SYSTEM_FILECACHE_INFORMATION SystemInformation, int SystemInformationLength);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtSetSystemInformation(int SystemInformationClass, ref MEMORY_COMBINE_INFORMATION_EX SystemInformation, int SystemInformationLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_POWER_THROTTLING_STATE
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetProcessInformation(IntPtr hProcess, int ProcessInformationClass, ref PROCESS_POWER_THROTTLING_STATE ProcessInformation, int ProcessInformationSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint GetPriorityClass(IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+
+    public const uint WM_CLOSE = 0x0010;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WINTRUST_CATALOG_INFO
+    {
+        public uint cbStruct;
+        public uint dwCatalogVersion;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszCatalogFilePath;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszMemberTag;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszMemberFilePath;
+        public IntPtr hMemberFile;
+        public IntPtr pbCalculatedFileHash;
+        public uint cbCalculatedFileHash;
+        public IntPtr pcCatalogContext;
+        public IntPtr hCatAdmin;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CATALOG_INFO
+    {
+        public uint cbStruct;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string wszCatalogFile;
+    }
+
+    [DllImport("wintrust.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminAcquireContext2(out IntPtr phCatAdmin, IntPtr pgSubsystem, string pwszHashAlgorithm, IntPtr pStrongHashPolicy, uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminCalcHashFromFileHandle2(IntPtr hCatAdmin, IntPtr hFile, ref uint pcbHash, byte[]? pbHash, uint dwFlags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    public static extern IntPtr CryptCATAdminEnumCatalogFromHash(IntPtr hCatAdmin, byte[] pbHash, uint cbHash, uint dwFlags, IntPtr phPrevCatInfo);
+
+    [DllImport("wintrust.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATCatalogInfoFromContext(IntPtr hCatInfo, ref CATALOG_INFO psCatInfo, uint dwFlags);
+
+    [DllImport("wintrust.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminReleaseCatalogContext(IntPtr hCatAdmin, IntPtr hCatInfo, uint dwFlags);
+
+    [DllImport("wintrust.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminReleaseContext(IntPtr hCatAdmin, uint dwFlags);
+
+    public static uint WinVerifyTrustCatalog(string catalogPath, string memberTag, string filePath, IntPtr hFile)
+    {
+        var catInfo = new WINTRUST_CATALOG_INFO
+        {
+            cbStruct = (uint)Marshal.SizeOf<WINTRUST_CATALOG_INFO>(),
+            pcwszCatalogFilePath = catalogPath,
+            pcwszMemberTag = memberTag,
+            pcwszMemberFilePath = filePath,
+            hMemberFile = hFile
+        };
+        IntPtr pCat = Marshal.AllocHGlobal(Marshal.SizeOf(catInfo));
+        try
+        {
+            Marshal.StructureToPtr(catInfo, pCat, false);
+            var wvt = new WINTRUST_DATA
+            {
+                cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
+                dwUIChoice = 2,
+                fdwRevocationChecks = 0,
+                dwUnionChoice = 2, // WTD_CHOICE_CATALOG
+                pFile = pCat,
+                dwStateAction = 1,
+                dwProvFlags = 0x00000010
+            };
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            uint res = unchecked((uint)WinVerifyTrust(IntPtr.Zero, action, ref wvt));
+            wvt.dwStateAction = 2;
+            WinVerifyTrust(IntPtr.Zero, action, ref wvt);
+            return res;
+        }
+        finally { Marshal.FreeHGlobal(pCat); }
+    }
 }

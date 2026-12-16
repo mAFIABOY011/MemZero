@@ -182,23 +182,27 @@ public class MainViewModel : ObservableObject, IDisposable
     private string _selfTestOutput = string.Empty;
     public string SelfTestOutput { get => _selfTestOutput; set => SetProperty(ref _selfTestOutput, value); }
 
+    private readonly ActiveResponsivenessGovernor _governor = new();
+    private DateTime _lastIslcPurgeUtc = DateTime.MinValue;
+    public double LastTickLatencyMs { get; private set; }
+
     private Views.MiniMonitorWindow? _miniMonitor;
 
-    // Process Inspector Drawer, Grouped View & Leak Watch
-    private bool _isGroupedProcesses;
-    public bool IsGroupedProcesses
+    // Process Inspector Drawer, Flat|Grouped|Tree View & Leak Watch
+    private string _processViewMode = "Flat";
+    public string ProcessViewMode
     {
-        get => _isGroupedProcesses;
+        get => _processViewMode;
         set
         {
-            if (SetProperty(ref _isGroupedProcesses, value))
+            if (SetProperty(ref _processViewMode, value))
             {
                 OnPropertyChanged(nameof(ProcessViewModeLabel));
                 ApplyProcessFilter();
             }
         }
     }
-    public string ProcessViewModeLabel => IsGroupedProcesses ? "Grouped View" : "Flat View";
+    public string ProcessViewModeLabel => $"View: {ProcessViewMode}";
 
     private bool _isInspectorOpen;
     public bool IsInspectorOpen { get => _isInspectorOpen; set => SetProperty(ref _isInspectorOpen, value); }
@@ -256,6 +260,9 @@ public class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<string> JunkPreviewFiles { get; } = new();
 
     public ICommand ToggleProcessViewModeCommand { get; }
+    public ICommand SetProcessViewModeCommand { get; }
+    public ICommand ToggleEfficiencyModeCommand { get; }
+    public ICommand CleanMemoryRegionsCommand { get; }
     public ICommand CloseInspectorCommand { get; }
     public ICommand ApplyAffinityCommand { get; }
     public ICommand ApplyIoPriorityCommand { get; }
@@ -405,7 +412,11 @@ public class MainViewModel : ObservableObject, IDisposable
         ScanJunkCommand = new RelayCommand(_ => ScanJunkAsync());
         CleanJunkCommand = new RelayCommand(_ => CleanJunkAsync());
 
-        ToggleProcessViewModeCommand = new RelayCommand(_ => IsGroupedProcesses = !IsGroupedProcesses);
+        ToggleProcessViewModeCommand = new RelayCommand(_ =>
+            ProcessViewMode = ProcessViewMode == "Flat" ? "Grouped" : ProcessViewMode == "Grouped" ? "Tree" : "Flat");
+        SetProcessViewModeCommand = new RelayCommand(p => ProcessViewMode = p?.ToString() ?? "Flat");
+        ToggleEfficiencyModeCommand = new RelayCommand(p => ToggleInspectorEfficiencyMode(p is bool b ? b : true));
+        CleanMemoryRegionsCommand = new RelayCommand(_ => RunCleanMemoryRegions());
         CloseInspectorCommand = new RelayCommand(_ => IsInspectorOpen = false);
         ApplyAffinityCommand = new RelayCommand(_ => ApplyAffinity());
         ApplyIoPriorityCommand = new RelayCommand(_ => ApplyIoPriority());
@@ -561,7 +572,34 @@ public class MainViewModel : ObservableObject, IDisposable
             TrayRamPercentChanged?.Invoke((int)Math.Round(sys.RamPercent), Config.UseLiveRamTrayIcon);
 
             var (selfMb, handles, gdi) = DiagnosticsService.GetSelfMetrics();
+            LastTickLatencyMs = sw.ElapsedMilliseconds;
             DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}  |  GDI: {gdi}";
+
+            if (Config.IslcEnabled &&
+                MemoryOptimizerService.ShouldTriggerIslcStandbyPurge(
+                    _telemetryService.LatestMemoryListInfo,
+                    _telemetryService.PageSizeBytes,
+                    Config.IslcMinStandbyMb,
+                    Config.IslcMaxFreeRamMb,
+                    _lastIslcPurgeUtc,
+                    TimeSpan.FromSeconds(Math.Max(5, Config.IslcCooldownSeconds))))
+            {
+                _lastIslcPurgeUtc = DateTime.UtcNow;
+                _ = Task.Run(() =>
+                {
+                    if (_optimizerService.PurgeStandbyList(out string reason))
+                        global::System.Windows.Application.Current.Dispatcher.Invoke(() => Log("ISLC", reason));
+                });
+            }
+
+            if (Config.ResponsivenessGovernorEnabled)
+            {
+                _governor.EvaluateTick(
+                    sys.CpuPercent,
+                    procs,
+                    (pid, name) => MemoryOptimizerService.IsProtectedProcess(name, pid) || _configService.IsExcluded(name),
+                    Config.GovernorEcoQosEscalation);
+            }
 
             UpdateSparklines(sys);
             UpdateTopRamConsumers(procs);
@@ -650,7 +688,7 @@ public class MainViewModel : ObservableObject, IDisposable
                 p.Pid.ToString().Contains(q)).ToList();
 
         List<ProcessMetric> desired;
-        if (IsGroupedProcesses)
+        if (ProcessViewMode == "Grouped")
         {
             desired = baseDesired
                 .GroupBy(p => ConfigService.NormalizeName(p.Name), StringComparer.OrdinalIgnoreCase)
@@ -681,6 +719,12 @@ public class MainViewModel : ObservableObject, IDisposable
             FilteredProcesses.Clear();
             foreach (var item in desired) FilteredProcesses.Add(item);
         }
+        else if (ProcessViewMode == "Tree")
+        {
+            desired = BuildProcessTree(baseDesired);
+            FilteredProcesses.Clear();
+            foreach (var item in desired) FilteredProcesses.Add(item);
+        }
         else
         {
             desired = baseDesired;
@@ -688,7 +732,7 @@ public class MainViewModel : ObservableObject, IDisposable
 
             for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
             {
-                if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid) || FilteredProcesses[i].InstanceCount > 1)
+                if (!desiredByPid.ContainsKey(FilteredProcesses[i].Pid) || FilteredProcesses[i].InstanceCount > 1 || FilteredProcesses[i].TreeDepth > 0)
                     FilteredProcesses.RemoveAt(i);
             }
 
@@ -709,6 +753,7 @@ public class MainViewModel : ObservableObject, IDisposable
                     existing.IsProtected = fresh.IsProtected;
                     existing.IsExcluded = fresh.IsExcluded;
                     existing.IsLeakWarning = fresh.IsLeakWarning;
+                    existing.TreeDepth = 0;
                 }
                 else
                 {
@@ -1379,8 +1424,75 @@ public class MainViewModel : ObservableObject, IDisposable
         _pollTimer.Stop();
         _storageCts?.Cancel();
         _storageCts?.Dispose();
+        _governor.Dispose();
         if (_boostService.IsBoostActive)
             _boostService.DisableBoost();
         _telemetryService.Dispose();
+    }
+
+    private static List<ProcessMetric> BuildProcessTree(List<ProcessMetric> flat)
+    {
+        var byPid = flat.ToDictionary(p => p.Pid);
+        var children = new Dictionary<int, List<ProcessMetric>>();
+        var roots = new List<ProcessMetric>();
+
+        foreach (var p in flat)
+        {
+            if (p.ParentPid > 0 && p.ParentPid != p.Pid &&
+                byPid.TryGetValue(p.ParentPid, out var parent) &&
+                parent.CreateTime <= p.CreateTime)
+            {
+                if (!children.TryGetValue(parent.Pid, out var list))
+                    children[parent.Pid] = list = new List<ProcessMetric>();
+                list.Add(p);
+            }
+            else
+            {
+                roots.Add(p);
+            }
+        }
+
+        var ordered = new List<ProcessMetric>(flat.Count);
+        var visited = new HashSet<int>();
+        foreach (var r in roots.OrderByDescending(x => x.RamMb))
+            TraverseTree(r, 0, children, visited, ordered);
+        return ordered;
+    }
+
+    private static void TraverseTree(
+        ProcessMetric node,
+        int depth,
+        Dictionary<int, List<ProcessMetric>> children,
+        HashSet<int> visited,
+        List<ProcessMetric> output)
+    {
+        if (!visited.Add(node.Pid)) return;
+        node.TreeDepth = depth;
+        output.Add(node);
+        if (children.TryGetValue(node.Pid, out var kids))
+        {
+            foreach (var k in kids.OrderByDescending(x => x.RamMb))
+                TraverseTree(k, depth + 1, children, visited, output);
+        }
+    }
+
+    private void ToggleInspectorEfficiencyMode(bool enable)
+    {
+        if (InspectedProcess == null) return;
+        if (_optimizerService.SetProcessEfficiencyMode(InspectedProcess.Pid, InspectedProcess.Name, enable, out string reason))
+            Log("PROCESS", reason);
+        else
+            Log("WARN", reason);
+    }
+
+    public void RunCleanMemoryRegions()
+    {
+        _ = Task.Run(() =>
+        {
+            var res = _optimizerService.CleanMemoryRegions(Config.CleanMask);
+            double freedMb = Math.Round(res.FreedBytes / (1024.0 * 1024.0), 1);
+            global::System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                Log("MEMORY", $"6-Region Clean ({res.StepsSucceeded} steps): Freed {freedMb:F1} MB, Combined {res.PagesCombined} pages."));
+        });
     }
 }
