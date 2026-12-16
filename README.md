@@ -1,17 +1,22 @@
-# MemZero v3.0 — Complete 0-to-100 Developer Handoff Guide
+# MemZero v3.1.0 — Windows RAM, GPU/VRAM & System Optimizer
 
-## 1. Project Overview & Tech Stack
-**MemZero** is a native-speed Windows 11/10 **RAM, GPU/VRAM, Storage, Junk, Startup, and Safe Debloat** utility built with zero external NuGet dependencies.
+**MemZero** is a lightweight, native-speed Windows 11/10 **RAM, GPU/VRAM, Storage, Junk, Startup, and Safe Debloat** utility built with `.NET 8` WPF and zero external NuGet dependencies.
 
 | Property | Value |
 |---|---|
+| **Version / Branch** | `v3.1.0` on `master` |
 | **Framework** | `.NET 8.0` (`net8.0-windows`), `C#` (`Nullable=enable`, `ImplicitUsings=enable`) |
 | **UI Stack** | WPF (`UseWPF=true`) + WinForms (`UseWindowsForms=true` for `NotifyIcon`) |
-| **Architecture** | MVVM (`ObservableObject` + `RelayCommand` in `Models` / `ViewModels`) |
-| **Target / Packaging** | `win-x64`, `PublishSingleFile=true`, `SelfContained=true`, `PublishReadyToRun=true`, `EnableCompressionInSingleFile=true`, `SatelliteResourceLanguages=en`, `DebugType=none` |
+| **Modes** | **Liquid Glass** (DWM Acrylic + Vista Aero) & **Basic (Zero-GPU)** (`SoftwareOnly`) |
+| **Target / Packaging** | `win-x64`, single-file self-contained `ReadyToRun` (`~67.45 MB` at `release\MemZero.exe`) |
+| **Verification** | `16/16` automated `--self-test` checks passing (`0` binding errors, `0` exceptions) |
 | **Privileges & DPI** | `app.manifest`: `requireAdministrator` + `PerMonitorV2` DPI awareness |
-| **Active Git Branch** | `ui/liquid-vista-glass` (latest commit `e4a1083`) |
-| **Latest Release Binary** | `release\MemZero.exe` (`70,652,834` bytes / ~67.38 MB) |
+
+## Quick Download & Install
+1. Download `MemZero-v3.1.0-win-x64.zip` (or standalone `MemZero.exe`) from the [GitHub Releases](../../releases) page.
+2. Verify checksum against `SHA256SUMS.txt`.
+3. Extract and run `Install-MemZero.cmd` as Administrator to install to `C:\Program Files\MemZero\`, create Start Menu/Desktop shortcuts, and register Windows **Apps & Features** (or run `MemZero.exe` directly as portable).
+4. To uninstall cleanly, run `Uninstall-MemZero.cmd` or uninstall from Windows **Apps & Features**.
 
 ---
 

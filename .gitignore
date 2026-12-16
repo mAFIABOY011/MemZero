@@ -3,7 +3,9 @@ obj/
 publish/
 publish_v2/
 release/*.exe
-.audit/*.png
+release/*.zip
+release/SHA256SUMS.txt
+.audit/
 graphify-out/
 *.user
 *.suo
