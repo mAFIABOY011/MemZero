@@ -59,12 +59,92 @@ public class JunkCleanerService
             },
             new()
             {
+                Id = "delivery_opt",
+                Name = "Windows Delivery Optimization Cache",
+                Description = "Cached Windows Update peer-delivery chunks in DeliveryOptimization\\Cache",
+                Paths = new List<string> { Path.Combine(winDir, "ServiceProfiles", "NetworkService", "AppData", "Local", "Microsoft", "Windows", "DeliveryOptimization", "Cache") }
+            },
+            new()
+            {
+                Id = "browser_cache",
+                Name = "Browser Cache-Only (Chrome / Edge / Brave / Firefox)",
+                Description = "Cache_Data, Code Cache, and cache2 entries only (never touches Cookies, Logins, or History)",
+                Paths = BuildBrowserCacheOnlyPaths(localAppData),
+                IsSelected = false
+            },
+            new()
+            {
+                Id = "dev_cache",
+                Name = "Developer Caches (NuGet / npm / pip)",
+                Description = "Regenerable package HTTP caches (NuGet v3-cache, npm-cache, pip Cache)",
+                Paths = new List<string>
+                {
+                    Path.Combine(localAppData, "NuGet", "v3-cache"),
+                    Path.Combine(localAppData, "npm-cache"),
+                    Path.Combine(localAppData, "pip", "Cache")
+                },
+                IsSelected = false
+            },
+            new()
+            {
                 Id = "recycle_bin",
                 Name = "Windows Recycle Bin",
                 Description = "Empty all drives' Recycle Bins via SHEmptyRecycleBin",
                 IsRecycleBin = true
             }
         };
+    }
+
+    private static List<string> BuildBrowserCacheOnlyPaths(string localAppData)
+    {
+        var paths = new List<string>
+        {
+            Path.Combine(localAppData, "Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"),
+            Path.Combine(localAppData, "Google", "Chrome", "User Data", "Default", "Code Cache"),
+            Path.Combine(localAppData, "Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"),
+            Path.Combine(localAppData, "Microsoft", "Edge", "User Data", "Default", "Code Cache"),
+            Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Cache", "Cache_Data"),
+            Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Code Cache")
+        };
+        try
+        {
+            string ffProfiles = Path.Combine(localAppData, "Mozilla", "Firefox", "Profiles");
+            if (Directory.Exists(ffProfiles))
+            {
+                foreach (var prof in Directory.EnumerateDirectories(ffProfiles))
+                    paths.Add(Path.Combine(prof, "cache2", "entries"));
+            }
+        }
+        catch { }
+        return paths;
+    }
+
+    public List<(string FilePath, long SizeBytes)> PreviewFiles(IEnumerable<JunkCategoryItem> categories, int maxFiles = 200)
+    {
+        var list = new List<(string, long)>();
+        foreach (var cat in categories.Where(c => c.IsSelected && !c.IsRecycleBin))
+        {
+            foreach (string dir in cat.Paths)
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        try
+                        {
+                            var fi = new FileInfo(file);
+                            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            list.Add((file, fi.Length));
+                            if (list.Count >= maxFiles) return list;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        return list;
     }
 
     public List<JunkCategoryResult> ScanCategories(IEnumerable<JunkCategoryItem> categories, CancellationToken ct)

@@ -37,8 +37,51 @@ public class StartupSentinelService
         return items;
     }
 
+    private const string StartupApprovedRunPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    public static bool ReadStartupApprovedEnabled(RegistryHive hive, string name)
+    {
+        try
+        {
+            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+            using var key = baseKey.OpenSubKey(StartupApprovedRunPath, false);
+            if (key?.GetValue(name) is byte[] bytes && bytes.Length >= 1)
+                return bytes[0] == 0x02;
+        }
+        catch { }
+        return true;
+    }
+
+    public static void SetStartupApprovedEnabled(RegistryHive hive, string name, bool enable)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+        using var key = baseKey.CreateSubKey(StartupApprovedRunPath, true);
+        byte[] data = new byte[12];
+        data[0] = enable ? (byte)0x02 : (byte)0x03;
+        key?.SetValue(name, data, RegistryValueKind.Binary);
+    }
+
     public (bool Success, string Message) DisableAndTerminate(StartupItem item)
     {
+        if (item.SourceType is StartupSourceType.RegistryHKCU or StartupSourceType.RegistryHKLM)
+        {
+            var hive = item.SourceType == StartupSourceType.RegistryHKCU ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
+            bool nextEnable = !item.IsStartupEnabled;
+            try
+            {
+                SetStartupApprovedEnabled(hive, item.Name, nextEnable);
+                item.IsStartupEnabled = nextEnable;
+                int terminatedCount = nextEnable ? 0 : TerminateMatchingProcess(item.ExecutablePath);
+                return (true, nextEnable
+                    ? $"Re-enabled '{item.Name}' via StartupApproved."
+                    : $"Disabled '{item.Name}' via StartupApproved and terminated {terminatedCount} active process(es).");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"StartupApproved update failed for '{item.Name}': {ex.Message}");
+            }
+        }
+
         bool entryRemoved = false;
 
         try
@@ -166,6 +209,13 @@ public class StartupSentinelService
                 string exePath = ExtractExecutablePath(cmd);
                 int? pid = FindMatchingPid(exePath, runningProcesses);
 
+                bool approvedEnabled = sourceType switch
+                {
+                    StartupSourceType.RegistryHKCU => ReadStartupApprovedEnabled(RegistryHive.CurrentUser, valueName),
+                    StartupSourceType.RegistryHKLM => ReadStartupApprovedEnabled(RegistryHive.LocalMachine, valueName),
+                    _ => true
+                };
+
                 items.Add(new StartupItem
                 {
                     Name = valueName,
@@ -174,6 +224,7 @@ public class StartupSentinelService
                     SourceType = sourceType,
                     SourceLabel = label,
                     IsRunning = pid.HasValue,
+                    IsStartupEnabled = approvedEnabled,
                     ActivePid = pid
                 });
             }

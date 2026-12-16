@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using MemZero.Models;
 using MemZero.Native;
 
@@ -338,5 +340,129 @@ public class StorageAnalyzerService
         {
             return (false, $"Delete failed: {ex.Message}");
         }
+    }
+
+    public static string ToExtendedPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+        string full = Path.GetFullPath(path);
+        return full.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + full.Substring(2)
+            : @"\\?\" + full;
+    }
+
+    public static List<StorageNode> GetTopLargestFiles(StorageNode root, int count = 100)
+    {
+        var files = new List<StorageNode>();
+        CollectFiles(root, files);
+        return files.OrderByDescending(f => f.SizeBytes).Take(count).ToList();
+    }
+
+    public static List<StorageNode> FindEmptyFolders(StorageNode root)
+    {
+        var empty = new List<StorageNode>();
+        CollectEmptyFolders(root, empty);
+        return empty;
+    }
+
+    public static List<DuplicateFileGroup> FindDuplicates(StorageNode root, long minBytes = 1024 * 1024)
+    {
+        var files = new List<StorageNode>();
+        CollectFiles(root, files);
+
+        var result = new List<DuplicateFileGroup>();
+        var sizeGroups = files.Where(f => f.SizeBytes >= minBytes).GroupBy(f => f.SizeBytes).Where(g => g.Count() > 1);
+        foreach (var sg in sizeGroups)
+        {
+            var quickGroups = sg.GroupBy(f => ComputeQuickHeadTailHash(f.FullPath, sg.Key)).Where(g => g.Key != null && g.Count() > 1);
+            foreach (var qg in quickGroups)
+            {
+                var fullGroups = qg.GroupBy(f => ComputeFullSha256(f.FullPath)).Where(g => g.Key != null && g.Count() > 1);
+                foreach (var fg in fullGroups)
+                    result.Add(new DuplicateFileGroup(fg.Key!, sg.Key, fg.Select(x => x.FullPath).ToList()));
+            }
+        }
+        return result.OrderByDescending(d => d.SizeBytes * (d.FilePaths.Count - 1)).ToList();
+    }
+
+    public static void ExportCsv(StorageNode root, string csvPath)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Type,Name,SizeBytes,FormattedSize,Path");
+        var stack = new Stack<StorageNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            string safeName = n.Name.Replace("\"", "\"\"");
+            string safePath = n.FullPath.Replace("\"", "\"\"");
+            sb.AppendLine($"{(n.IsDirectory ? "Dir" : "File")},\"{safeName}\",{n.SizeBytes},\"{n.FormattedSize}\",\"{safePath}\"");
+            foreach (var c in n.Children) stack.Push(c);
+        }
+        File.WriteAllText(csvPath, sb.ToString(), Encoding.UTF8);
+    }
+
+    public static void RecalculateAfterDeletion(StorageNode deletedNode)
+    {
+        long removedBytes = deletedNode.SizeBytes;
+        var parent = deletedNode.Parent;
+        if (parent != null)
+        {
+            parent.Children.Remove(deletedNode);
+            var cur = parent;
+            while (cur != null)
+            {
+                cur.SizeBytes = Math.Max(0, cur.SizeBytes - removedBytes);
+                cur = cur.Parent;
+            }
+            ComputePercentagesAndSort(parent);
+        }
+    }
+
+    private static void CollectFiles(StorageNode node, List<StorageNode> acc)
+    {
+        if (!node.IsDirectory) { acc.Add(node); return; }
+        foreach (var c in node.Children) CollectFiles(c, acc);
+    }
+
+    private static void CollectEmptyFolders(StorageNode node, List<StorageNode> acc)
+    {
+        if (!node.IsDirectory) return;
+        if (node.Children.Count == 0 && node.FileCount == 0 && node.Parent != null)
+            acc.Add(node);
+        foreach (var c in node.Children) CollectEmptyFolders(c, acc);
+    }
+
+    private static string? ComputeQuickHeadTailHash(string path, long size)
+    {
+        try
+        {
+            using var fs = new FileStream(ToExtendedPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sha = SHA256.Create();
+            byte[] buf = new byte[Math.Min(65536, size)];
+            int readHead = fs.Read(buf, 0, buf.Length);
+            sha.TransformBlock(buf, 0, readHead, null, 0);
+            if (size > 65536)
+            {
+                fs.Seek(-65536, SeekOrigin.End);
+                int readTail = fs.Read(buf, 0, 65536);
+                sha.TransformBlock(buf, 0, readTail, null, 0);
+            }
+            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return Convert.ToHexString(sha.Hash!);
+        }
+        catch { return null; }
+    }
+
+    private static string? ComputeFullSha256(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(ToExtendedPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sha = SHA256.Create();
+            return Convert.ToHexString(sha.ComputeHash(fs));
+        }
+        catch { return null; }
     }
 }

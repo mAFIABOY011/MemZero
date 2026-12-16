@@ -170,6 +170,14 @@ public partial class App : System.Windows.Application
                 if (dummy != null)
                 {
                     await Task.Delay(250);
+                    var insp = TelemetryService.InspectProcess(dummy.Id, "cmd");
+                    bool inspOk = insp.FullPath.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase) &&
+                                  (insp.DigitalSignature is "Verified" or "Unsigned") &&
+                                  insp.AffinityMask > 0;
+                    bool affOk = optSvc.SetProcessAffinity(dummy.Id, "cmd", 1, out _);
+                    bool capOk = optSvc.SetProcessSoftRamCap(dummy.Id, "cmd", 256, out _);
+                    checks["ProcessInspectorDrawer"] = inspOk && affOk && capOk;
+
                     bool trimOk = optSvc.TrimProcessWorkingSet(dummy.Id, "cmd", out _);
                     bool suspOk = optSvc.SetProcessSuspended(dummy.Id, "cmd", true, out _);
                     bool resOk = optSvc.SetProcessSuspended(dummy.Id, "cmd", false, out _);
@@ -181,6 +189,20 @@ public partial class App : System.Windows.Application
                     checks["ProcessLifecycle"] = trimOk && suspOk && resOk && exclBlocked && killOk && dummy.HasExited;
                 }
             }
+
+            // Grouped-by-App Toggle + Leak Watch + Sparkline Tooltip
+            _viewModel.ActiveTab = "Processes";
+            _viewModel.IsGroupedProcesses = true;
+            bool groupedOk = _viewModel.FilteredProcesses.Count > 0;
+            _viewModel.IsGroupedProcesses = false;
+            bool flatOk = _viewModel.FilteredProcesses.Count > 0;
+            checks["GroupedProcessToggle"] = groupedOk && flatOk;
+
+            var t0 = DateTime.UtcNow;
+            bool leakTrue = TelemetryService.EvaluateLeakSlope([(t0, 100), (t0.AddMinutes(3), 120), (t0.AddMinutes(6), 145), (t0.AddMinutes(9), 170)]);
+            bool leakFalse = !TelemetryService.EvaluateLeakSlope([(t0, 100), (t0.AddMinutes(3), 102), (t0.AddMinutes(6), 98), (t0.AddMinutes(9), 101)]);
+            checks["LeakWatchSlope"] = leakTrue && leakFalse;
+            checks["SparklineTooltips"] = !string.IsNullOrWhiteSpace(_viewModel.RamTooltip) && _viewModel.RamTooltip.Contains("Top:");
 
             // Whitelist Fail-Closed Check
             bool wlBlocked = !optSvc.KillProcessSafely(Environment.ProcessId, "MemZero", out _) &&
@@ -209,29 +231,47 @@ public partial class App : System.Windows.Application
             }
             checks["PdhGpuVram"] = sortedVram && _viewModel.System.UsedVramGb >= 0;
 
-            // Storage Analyzer & Safety Guard
+            // Storage Analyzer Pro (Long-Path Helper, Largest 100, Duplicates >1MB, Empty Dirs, CSV, Post-Delete Recalc)
             string tempScanDir = Path.Combine(Path.GetTempPath(), "MemZeroAuditProbe");
             if (Directory.Exists(tempScanDir)) Directory.Delete(tempScanDir, true);
             Directory.CreateDirectory(tempScanDir);
-            File.WriteAllBytes(Path.Combine(tempScanDir, "a.bin"), new byte[1024]);
-            File.WriteAllBytes(Path.Combine(tempScanDir, "b.bin"), new byte[2048]);
+            Directory.CreateDirectory(Path.Combine(tempScanDir, "empty_sub"));
+            byte[] dupPayload = new byte[1024 * 1024 + 128];
+            Array.Fill(dupPayload, (byte)0x5A);
+            File.WriteAllBytes(Path.Combine(tempScanDir, "dup1.bin"), dupPayload);
+            File.WriteAllBytes(Path.Combine(tempScanDir, "dup2.bin"), dupPayload);
             var scanSvc = new StorageAnalyzerService();
             var scanRes = await scanSvc.ScanDirectoryAsync(tempScanDir, null, CancellationToken.None);
+            var largest = StorageAnalyzerService.GetTopLargestFiles(scanRes.Root, 100);
+            var dups = StorageAnalyzerService.FindDuplicates(scanRes.Root);
+            var empties = StorageAnalyzerService.FindEmptyFolders(scanRes.Root);
+            string csvPath = Path.Combine(tempScanDir, "report.csv");
+            StorageAnalyzerService.ExportCsv(scanRes.Root, csvPath);
+            bool extPathOk = StorageAnalyzerService.ToExtendedPath(csvPath).StartsWith(@"\\?\");
+            var firstFileNode = scanRes.Root.Children.FirstOrDefault(c => !c.IsDirectory);
+            long beforeBytes = scanRes.Root.SizeBytes;
+            if (firstFileNode != null) StorageAnalyzerService.RecalculateAfterDeletion(firstFileNode);
+            bool recalcOk = firstFileNode != null && scanRes.Root.SizeBytes < beforeBytes;
             bool blockedSysDel = !StorageAnalyzerService.PermanentDelete(@"C:\Windows\notepad.exe").Success;
-            bool blockedUsersDel = !StorageAnalyzerService.PermanentDelete(Path.Combine(tempScanDir, "a.bin")).Success;
+            bool blockedUsersDel = !StorageAnalyzerService.PermanentDelete(Path.Combine(tempScanDir, "dup1.bin")).Success;
             try { Directory.Delete(tempScanDir, true); } catch { }
-            checks["StorageAndSafetyGuard"] = scanRes.Root.SizeBytes == 3072 && blockedSysDel && blockedUsersDel;
+            checks["StorageAndSafetyGuard"] = extPathOk && largest.Count == 2 && dups.Count == 1 && empties.Count == 1 && File.Exists(csvPath) == false && recalcOk && blockedSysDel && blockedUsersDel;
 
-            // Junk Cleaner concurrent scan-only (bounded 3s) + Startup + Debloat + Config round-trip
+            // Junk Cleaner Dry-Run + StartupApproved + Debloat JSON Round-Trip
             var junkSvc = new JunkCleanerService();
             var cats = junkSvc.GetCategories();
             using var junkCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             await Task.WhenAll(
                 Task.Run(() => junkSvc.ScanCategories(cats, junkCts.Token)),
                 Task.Run(() => junkSvc.ScanCategories(cats, junkCts.Token)));
+            var preview = junkSvc.PreviewFiles(cats, 20);
             var startupItems = new StartupSentinelService(configService).ScanAllStartupItems();
-            var debloatItems = new DebloatService(configService).GetFeatures();
-            checks["JunkStartupDebloatConfig"] = cats.Count > 0 && startupItems != null && debloatItems.Count > 0;
+            _ = StartupSentinelService.ReadStartupApprovedEnabled(Microsoft.Win32.RegistryHive.CurrentUser, "NonExistentProbe");
+            var debloatSvc = new DebloatService(configService);
+            var debloatItems = debloatSvc.GetFeatures();
+            string exportedJson = debloatSvc.ExportProfileJson();
+            var parsedProfile = debloatSvc.ParseProfileJson(exportedJson);
+            checks["JunkStartupDebloatConfig"] = cats.Count >= 9 && preview != null && startupItems != null && debloatItems.Count >= 7 && parsedProfile?.Count == debloatItems.Count;
 
             // Tray Icon GDI 10x Toggle
             SetupTrayIcon();

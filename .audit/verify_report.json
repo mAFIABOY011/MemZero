@@ -1,12 +1,16 @@
 {
-  "timestamp": "2026-12-16T10:51:07.2477304Z",
+  "timestamp": "2026-12-16T13:21:30.3744075Z",
   "passed": true,
   "checks": {
     "ApiSelfTest": true,
     "TelemetryAndRamComposition": true,
     "LayoutGeometry": true,
     "MiniMonitorWindow": true,
+    "ProcessInspectorDrawer": true,
     "ProcessLifecycle": true,
+    "GroupedProcessToggle": true,
+    "LeakWatchSlope": true,
+    "SparklineTooltips": true,
     "WhitelistFailClosed": true,
     "FileLockService": true,
     "PdhGpuVram": true,
@@ -17,31 +21,31 @@
   },
   "benchmark": {
     "liquidGlass": {
-      "ramMb": 140.8,
-      "handles": 674,
+      "ramMb": 149.5,
+      "handles": 676,
       "gdi": 50,
-      "vramMb": 20.8
+      "vramMb": 22.1
     },
     "basicMode": {
-      "ramMb": 145,
-      "handles": 675,
+      "ramMb": 148.5,
+      "handles": 677,
       "gdi": 50
     },
     "trayIdle": {
-      "ramMb": 144.9,
-      "handles": 675,
+      "ramMb": 148.5,
+      "handles": 678,
       "gdi": 50
     },
     "post5Toggles": {
-      "ramMb": 135.5,
-      "handles": 678,
+      "ramMb": 135.3,
+      "handles": 682,
       "gdi": 50
     }
   },
   "geometryIssues": [],
   "bindingErrors": [],
   "exceptions": [],
-  "selfRamMb": 133.9,
-  "handleCount": 707,
-  "gdiCount": 56
+  "selfRamMb": 148.5,
+  "handleCount": 718,
+  "gdiCount": 55
 }

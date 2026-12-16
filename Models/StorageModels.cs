@@ -89,3 +89,9 @@ public class JunkCategoryItem : ObservableObject
     public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
     public string FormattedSize => StorageNode.FormatBytes(ReclaimableBytes);
 }
+
+public sealed record DuplicateFileGroup(string Sha256, long SizeBytes, List<string> FilePaths)
+{
+    public string FormattedSize => StorageNode.FormatBytes(SizeBytes);
+    public string Summary => $"{FilePaths.Count} copies × {FormattedSize} ({FilePaths.FirstOrDefault()})";
+}

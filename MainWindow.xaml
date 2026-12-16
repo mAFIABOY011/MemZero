@@ -242,7 +242,12 @@
 
                                 <DockPanel Grid.Row="0" Margin="0,0,0,12">
                                     <StackPanel>
-                                        <TextBlock Text="System Dashboard" FontSize="22" FontWeight="SemiBold" />
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="System Dashboard" FontSize="22" FontWeight="SemiBold" />
+                                            <Border Background="#38F43F5E" BorderBrush="#88F43F5E" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding LeakBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="#FDA4AF" />
+                                            </Border>
+                                        </StackPanel>
                                         <TextBlock Text="Real-time memory, compute, GPU, and boost controls" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
@@ -262,7 +267,7 @@
                                                 <Run Text="{Binding System.UsedRamGb, StringFormat={}{0:F1}}" /><Run Text=" / " /><Run Text="{Binding System.TotalRamGb, StringFormat={}{0:F0} GB}" />
                                             </TextBlock>
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentCyanBrush}" Text="{Binding System.RamPercent, StringFormat={}{0:F0}% Used}" />
-                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding RamSparkline}" Stroke="#38BDF8" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding RamSparkline}" ToolTip="{Binding RamTooltip}" Stroke="#38BDF8" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -270,7 +275,7 @@
                                             <TextBlock Text="CPU LOAD" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.CpuPercent, StringFormat={}{0:F1}%}" />
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentEmeraldBrush}" Text="All Logical Cores" />
-                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding CpuSparkline}" Stroke="#10B981" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding CpuSparkline}" ToolTip="{Binding CpuTooltip}" Stroke="#10B981" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -278,7 +283,7 @@
                                             <TextBlock Text="GPU &amp; VRAM" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.GpuPercent, StringFormat={}{0:F1}%}" />
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentAmberBrush}" Text="{Binding System.UsedVramGb, StringFormat={}{0:F2} GB Dedicated}" />
-                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding GpuSparkline}" Stroke="#F59E0B" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding GpuSparkline}" ToolTip="{Binding GpuTooltip}" Stroke="#F59E0B" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -286,7 +291,7 @@
                                             <TextBlock Text="DISK I/O" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.DiskIoMbPerSec, StringFormat={}{0:F2} MB/s}" />
                                             <TextBlock FontSize="11.5" Foreground="#C084FC" Text="Process Total" />
-                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding DiskSparkline}" Stroke="#C084FC" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding DiskSparkline}" ToolTip="{Binding DiskTooltip}" Stroke="#C084FC" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}">
@@ -294,7 +299,7 @@
                                             <TextBlock Text="NETWORK" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.NetworkKbPerSec, StringFormat={}{0:F1} KB/s}" />
                                             <TextBlock FontSize="11.5" Foreground="#F472B6" Text="Active NICs" />
-                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding NetSparkline}" Stroke="#F472B6" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding NetSparkline}" ToolTip="{Binding NetTooltip}" Stroke="#F472B6" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                 </UniformGrid>
@@ -385,14 +390,21 @@
                                 <DockPanel Grid.Row="0" Margin="0,0,0,12">
                                     <TextBlock Text="Process Explorer" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                        <Button Content="{Binding ProcessViewModeLabel}" Style="{StaticResource AeroSubtleButton}" Command="{Binding ToggleProcessViewModeCommand}" Margin="0,0,8,0" ToolTip="Toggle Flat PID List vs Grouped-by-App View" />
                                         <Button Content="Find File Lock" Style="{StaticResource AeroSubtleButton}" Command="{Binding FindFileLockCommand}" Margin="0,0,8,0" />
-                                        <TextBox x:Name="ProcessSearchBox" Style="{StaticResource AeroTextBox}" Width="260"
+                                        <TextBox x:Name="ProcessSearchBox" Style="{StaticResource AeroTextBox}" Width="240"
                                                  Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
                                                  ToolTip="Ctrl+F to focus — Filter by Process Name or PID" />
                                     </StackPanel>
                                 </DockPanel>
 
-                                <DataGrid x:Name="ProcessGrid" Grid.Row="1" ItemsSource="{Binding FilteredProcesses}" Style="{StaticResource GlassDataGrid}">
+                                <Grid Grid.Row="1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <DataGrid x:Name="ProcessGrid" Grid.Column="0" ItemsSource="{Binding FilteredProcesses}" SelectedItem="{Binding SelectedProcess, Mode=TwoWay}" Style="{StaticResource GlassDataGrid}">
                                     <DataGrid.ContextMenu>
                                         <ContextMenu Background="#E6101828" Foreground="#F5F8FF" BorderBrush="#48FFFFFF">
                                             <MenuItem Header="Trim RAM" Command="{Binding TrimProcessCommand}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
@@ -437,6 +449,60 @@
                                         </DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
+
+                                    <!-- Collapsible Right-Hand Process Inspector Drawer -->
+                                    <Border Grid.Column="1" Width="300" Margin="10,0,0,0" Padding="12">
+                                        <Border.Style>
+                                            <Style TargetType="Border" BasedOn="{StaticResource GlassCardStyle}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsInspectorOpen}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,8">
+                                                    <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource AeroTitleButton}" Width="24" Height="24" Command="{Binding CloseInspectorCommand}" />
+                                                    <TextBlock Text="Process Inspector" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding InspectedProcess.Name}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyanBrush}" />
+                                                <TextBlock FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,8">
+                                                    <Run Text="PID " /><Run Text="{Binding InspectedProcess.Pid, Mode=OneWay}" /><Run Text="  •  Signature: " /><Run Text="{Binding InspectedProcess.DigitalSignature, Mode=OneWay}" Foreground="{StaticResource AccentEmeraldBrush}" />
+                                                </TextBlock>
+                                                <TextBlock Text="Executable Path" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                                                <TextBlock Text="{Binding InspectedProcess.FullPath}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,8" />
+                                                <TextBlock Text="Command Line" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                                                <TextBlock Text="{Binding InspectedProcess.CommandLine}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,10" />
+
+                                                <TextBlock Text="CPU Affinity (Hex Mask)" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                                                <DockPanel Margin="0,3,0,8">
+                                                    <Button DockPanel.Dock="Right" Content="Set" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplyAffinityCommand}" Margin="6,0,0,0" />
+                                                    <TextBox Style="{StaticResource AeroTextBox}" Text="{Binding AffinityHexInput, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                                </DockPanel>
+
+                                                <TextBlock Text="I/O Priority (0=VeryLow, 2=Normal, 3=High)" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                                                <DockPanel Margin="0,3,0,8">
+                                                    <Button DockPanel.Dock="Right" Content="Set" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplyIoPriorityCommand}" Margin="6,0,0,0" />
+                                                    <TextBox Style="{StaticResource AeroTextBox}" Text="{Binding SelectedIoPriority, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                                </DockPanel>
+
+                                                <TextBlock Text="Soft RAM Cap (MB, 0=Clear)" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                                                <DockPanel Margin="0,3,0,10">
+                                                    <Button DockPanel.Dock="Right" Content="Cap" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplySoftRamCapCommand}" Margin="6,0,0,0" />
+                                                    <TextBox Style="{StaticResource AeroTextBox}" Text="{Binding SoftRamCapInput, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                                </DockPanel>
+
+                                                <TextBlock Text="Live TCP/UDP Endpoints" FontSize="10.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                                                <ListBox ItemsSource="{Binding InspectedProcess.Endpoints}" MaxHeight="140" Background="Transparent" BorderThickness="0"
+                                                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                                         FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
 
                                 <Border Grid.Row="2" Background="{DynamicResource GlassChromeBg}" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1,0,1,1" CornerRadius="0,0,10,10" Padding="12,6">
                                     <TextBlock Text="{Binding ProcessFooterSummary}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
@@ -562,11 +628,14 @@
                                         <TextBlock Text="{Binding StorageStatusText}" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-                                        <ComboBox ItemsSource="{Binding AvailableDrives}" SelectedItem="{Binding SelectedDrive}" Width="120" Margin="0,0,8,0"
+                                        <ComboBox ItemsSource="{Binding AvailableDrives}" SelectedItem="{Binding SelectedDrive}" Width="105" Margin="0,0,6,0"
                                                   Foreground="#0F172A" FontWeight="SemiBold" VerticalContentAlignment="Center" Padding="8,4" />
-                                        <Button Content="Scan" Style="{StaticResource AeroPrimaryButton}" Command="{Binding ScanStorageCommand}" Margin="0,0,8,0" />
-                                        <Button Content="Cancel" Style="{StaticResource AeroSubtleButton}" Command="{Binding CancelStorageScanCommand}" Margin="0,0,8,0" />
-                                        <Button Content="Up" Style="{StaticResource AeroSubtleButton}" Command="{Binding NavigateStorageUpCommand}" />
+                                        <Button Content="Scan" Style="{StaticResource AeroPrimaryButton}" Command="{Binding ScanStorageCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Cancel" Style="{StaticResource AeroSubtleButton}" Command="{Binding CancelStorageScanCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Up" Style="{StaticResource AeroSubtleButton}" Command="{Binding DrillUpStorageCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Duplicates" Style="{StaticResource AeroSubtleButton}" Command="{Binding FindDuplicatesCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Empty Dirs" Style="{StaticResource AeroSubtleButton}" Command="{Binding FindEmptyFoldersCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Export CSV" Style="{StaticResource AeroSubtleButton}" Command="{Binding ExportStorageCsvCommand}" />
                                     </StackPanel>
                                 </DockPanel>
 
@@ -623,11 +692,17 @@
                                         <TextBlock Text="{Binding JunkStatusText}" FontSize="12" Foreground="{StaticResource AccentCyanBrush}" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                        <Button Content="Dry-Run Preview" Style="{StaticResource AeroSubtleButton}" Command="{Binding PreviewJunkCommand}" Margin="0,0,8,0" />
                                         <Button Content="Scan Caches" Style="{StaticResource AeroSubtleButton}" Command="{Binding ScanJunkCommand}" Margin="0,0,8,0" />
                                         <Button Content="Clean Selected" Style="{StaticResource AeroPrimaryButton}" Command="{Binding CleanJunkCommand}" />
                                     </StackPanel>
                                 </DockPanel>
-                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <Grid Grid.Row="1">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
                                     <ItemsControl ItemsSource="{Binding JunkCategories}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -646,6 +721,15 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                 </ScrollViewer>
+                                    <Border Grid.Row="1" Style="{StaticResource GlassCardStyle}" Margin="0,10,0,0" Padding="10" MaxHeight="135">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Top" Text="Dry-Run File Preview (Read-Only)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyanBrush}" Margin="0,0,0,4" />
+                                            <ListBox ItemsSource="{Binding JunkPreviewFiles}" Background="Transparent" BorderThickness="0"
+                                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                                     FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                        </DockPanel>
+                                    </Border>
+                                </Grid>
                             </Grid>
 
                             <!-- 5. STARTUP SENTINEL -->
@@ -676,7 +760,7 @@
                                         <DataGridTemplateColumn Header="Action" Width="130">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
-                                                    <Button Content="Disable &amp; Kill" Style="{StaticResource AeroSubtleButton}" Padding="8,2" Margin="2"
+                                                    <Button Content="{Binding StartupToggleLabel}" Style="{StaticResource AeroSubtleButton}" Padding="8,2" Margin="2"
                                                             Command="{Binding DataContext.DisableStartupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
@@ -699,9 +783,18 @@
                                 </Grid.RowDefinitions>
                                 <StackPanel Grid.Row="0" Margin="0,0,0,12">
                                     <TextBlock Text="Safe Debloat &amp; Background Services" FontSize="22" FontWeight="SemiBold" />
-                                    <TextBlock Text="All toggles create a restore backup in ProgramData\MemZero\debloat_backup.json before modifying services or policies." FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock Text="All toggles create a restore backup in ProgramData\MemZero\debloat_backup.json before modifying services or policies." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Restore Point" Style="{StaticResource AeroSubtleButton}" Command="{Binding CreateRestorePointCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Minimal" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplyDebloatProfileCommand}" CommandParameter="Minimal" Margin="0,0,6,0" />
+                                        <Button Content="Balanced" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplyDebloatProfileCommand}" CommandParameter="Balanced" Margin="0,0,6,0" />
+                                        <Button Content="Aggressive" Style="{StaticResource AeroSubtleButton}" Command="{Binding ApplyDebloatProfileCommand}" CommandParameter="Aggressive" Margin="0,0,6,0" />
+                                        <Button Content="Export" Style="{StaticResource AeroSubtleButton}" Command="{Binding ExportDebloatProfileCommand}" Margin="0,0,6,0" />
+                                        <Button Content="Import" Style="{StaticResource AeroSubtleButton}" Command="{Binding ImportDebloatProfileCommand}" />
+                                    </StackPanel>
                                 </StackPanel>
-                                <ItemsControl Grid.Row="1" ItemsSource="{Binding DebloatFeatures}">
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding DebloatFeatures}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,10" Padding="14">
@@ -718,6 +811,7 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                </ScrollViewer>
                             </Grid>
 
                             <!-- 7. SETTINGS & LOGS -->
