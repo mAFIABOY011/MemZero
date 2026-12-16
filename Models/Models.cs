@@ -32,6 +32,8 @@ public class SystemMetrics : ObservableObject
     private double _activeRamGb;
     private double _standbyRamGb;
     private double _modifiedRamGb;
+    private double _usedVramGb;
+    private double _totalVramGb;
 
     public double TotalRamGb { get => _totalRamGb; set => SetProperty(ref _totalRamGb, value); }
     public double UsedRamGb { get => _usedRamGb; set => SetProperty(ref _usedRamGb, value); }
@@ -44,6 +46,8 @@ public class SystemMetrics : ObservableObject
     public double ActiveRamGb { get => _activeRamGb; set => SetProperty(ref _activeRamGb, value); }
     public double StandbyRamGb { get => _standbyRamGb; set => SetProperty(ref _standbyRamGb, value); }
     public double ModifiedRamGb { get => _modifiedRamGb; set => SetProperty(ref _modifiedRamGb, value); }
+    public double UsedVramGb { get => _usedVramGb; set => SetProperty(ref _usedVramGb, value); }
+    public double TotalVramGb { get => _totalVramGb; set => SetProperty(ref _totalVramGb, value); }
 }
 
 public class ProcessMetric : ObservableObject
@@ -59,8 +63,14 @@ public class ProcessMetric : ObservableObject
     private bool _isExcluded;
     private bool _isLeakWarning;
     private int _tcpUdpCount;
+    private double _dedicatedVramMb;
+    private double _sharedVramMb;
     public bool IsLeakWarning { get => _isLeakWarning; set => SetProperty(ref _isLeakWarning, value); }
     public int TcpUdpCount { get => _tcpUdpCount; set => SetProperty(ref _tcpUdpCount, value); }
+    public double DedicatedVramMb { get => _dedicatedVramMb; set { if (SetProperty(ref _dedicatedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
+    public double SharedVramMb { get => _sharedVramMb; set { if (SetProperty(ref _sharedVramMb, value)) OnPropertyChanged(nameof(TotalVramMb)); } }
+    public double TotalVramMb => Math.Round(_dedicatedVramMb + _sharedVramMb, 1);
+    public string GpuStatusLabel => IsProtected ? "Protected" : IsExcluded ? "Excluded" : "Closable";
 
     public int Pid { get => _pid; set => SetProperty(ref _pid, value); }
     public string Name { get => _name; set => SetProperty(ref _name, value); }

@@ -33,7 +33,21 @@ public class MemoryOptimizerService
         "NisSrv.exe",
         "SecurityHealthService.exe",
         "MpDefenderCoreService.exe",
-        "MemZero.exe"
+        "MemZero.exe",
+        "StartMenuExperienceHost.exe",
+        "ShellExperienceHost.exe",
+        "SearchHost.exe",
+        "TextInputHost.exe",
+        "ApplicationFrameHost.exe",
+        "WidgetBoard.exe",
+        "NVDisplay.Container.exe",
+        "nvcontainer.exe",
+        "atiesrxx.exe",
+        "atieclxx.exe",
+        "igfxCUIService.exe",
+        "igfxEM.exe",
+        "conhost.exe",
+        "RuntimeBroker.exe"
     };
 
     public MemoryOptimizerService(ConfigService configService)
@@ -332,5 +346,38 @@ public class MemoryOptimizerService
         {
             Win32Api.CloseHandle(hProcess);
         }
+    }
+
+    public (int ClosedCount, double VramFreedMb, List<string> Details) CloseNonCriticalGpuApps(
+        IEnumerable<Models.ProcessMetric> targets,
+        string mode)
+    {
+        var details = new List<string>();
+        int closed = 0;
+        double vramBeforeMb = 0;
+
+        var eligible = targets
+            .Where(p => !IsProtectedProcess(p.Name, p.Pid) && !_configService.IsExcluded(p.Name))
+            .ToList();
+
+        foreach (var proc in eligible)
+        {
+            vramBeforeMb += proc.DedicatedVramMb;
+            if (KillProcessSafely(proc.Pid, proc.Name, out string reason))
+            {
+                closed++;
+                details.Add($"{proc.Name} (PID {proc.Pid}, {proc.DedicatedVramMb:F1} MB VRAM)");
+            }
+            else
+            {
+                details.Add(reason);
+            }
+        }
+
+        if (closed > 0)
+            Thread.Sleep(500);
+
+        details.Insert(0, $"[{mode}] Closed {closed} GPU/VRAM process(es), reclaimed ~{vramBeforeMb:F1} MB Dedicated VRAM.");
+        return (closed, Math.Round(vramBeforeMb, 1), details);
     }
 }

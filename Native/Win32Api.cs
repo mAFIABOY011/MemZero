@@ -513,4 +513,42 @@ internal static class Win32Api
         IntPtr dwMinimumWorkingSetSize,
         IntPtr dwMaximumWorkingSetSize,
         uint Flags);
+
+    // --- PDH (Performance Data Helper) for GPU & VRAM ---
+    public const uint PDH_FMT_DOUBLE = 0x00000200;
+    public const uint PDH_MORE_DATA = 0x800007D2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PDH_FMT_COUNTERVALUE_DOUBLE
+    {
+        public uint CStatus;
+        public double doubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PDH_FMT_COUNTERVALUE_ITEM_DOUBLE
+    {
+        public IntPtr szName;
+        public PDH_FMT_COUNTERVALUE_DOUBLE FmtValue;
+    }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhOpenQuery(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    public static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhGetFormattedCounterArrayW(
+        IntPtr hCounter,
+        uint dwFormat,
+        ref uint lpdwBufferSize,
+        out uint lpdwItemCount,
+        IntPtr ItemBuffer);
+
+    [DllImport("pdh.dll")]
+    public static extern uint PdhCloseQuery(IntPtr hQuery);
 }

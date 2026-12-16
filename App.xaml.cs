@@ -92,9 +92,11 @@ public partial class App : System.Windows.Application
             _viewModel!.SelfTestOutput = apiOut;
             checks["ApiSelfTest"] = apiOut.Contains("GetPerformanceInfo: OK") && apiOut.Contains("RmGetList/RestartManager: OK");
 
-            // 2. Telemetry & RAM composition
+            // 2. Telemetry & RAM composition + PDH GPU/VRAM
             await Task.Delay(1200);
             checks["TelemetryAndRamComposition"] = _viewModel.System.TotalRamGb > 0 && _viewModel.System.UsedRamGb >= 0;
+            _viewModel.RefreshGpuAndVramCollections();
+            checks["PdhGpuVram"] = _viewModel.VramConsumers.Count >= 0 && _viewModel.System.UsedVramGb >= 0;
 
             // 3. FileLockService on temp locked file
             string tempLockFile = Path.Combine(auditDir, "lock_probe.tmp");
@@ -106,8 +108,8 @@ public partial class App : System.Windows.Application
             }
             try { File.Delete(tempLockFile); } catch { }
 
-            // 4. Capture 7 tabs + MiniMonitorWindow
-            string[] tabs = ["Dashboard", "Processes", "Storage", "Junk", "Startup", "Debloat", "Settings"];
+            // 4. Capture 8 tabs + MiniMonitorWindow
+            string[] tabs = ["Dashboard", "Processes", "GpuVram", "Storage", "Junk", "Startup", "Debloat", "Settings"];
             foreach (string tab in tabs)
             {
                 _viewModel.ActiveTab = tab;

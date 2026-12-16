@@ -83,8 +83,11 @@ public class MainViewModel : ObservableObject, IDisposable
         get => _activeTab;
         set
         {
-            if (SetProperty(ref _activeTab, value) && value == "Processes")
-                ApplyProcessFilter();
+            if (SetProperty(ref _activeTab, value))
+            {
+                if (value == "Processes") ApplyProcessFilter();
+                else if (value == "GpuVram") RefreshGpuAndVramCollections();
+            }
         }
     }
     public string SearchQuery
@@ -125,6 +128,11 @@ public class MainViewModel : ObservableObject, IDisposable
     public AppConfig Config => _configService.Config;
 
     public ObservableCollection<ProcessMetric> FilteredProcesses { get; } = new();
+    public ObservableCollection<ProcessMetric> ActiveGpuApps { get; } = new();
+    public ObservableCollection<ProcessMetric> VramConsumers { get; } = new();
+
+    private string _gpuVramSummary = "0.00 GB Dedicated VRAM  |  0 Active GPU";
+    public string GpuVramSummary { get => _gpuVramSummary; set => SetProperty(ref _gpuVramSummary, value); }
     public ObservableCollection<ProcessMetric> TopRamConsumers { get; } = new();
     public ObservableCollection<StartupItem> StartupItems { get; } = new();
     public ObservableCollection<DebloatFeature> DebloatFeatures { get; } = new();
@@ -157,6 +165,10 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand ToggleMiniMonitorCommand { get; }
     public ICommand RunApiSelfTestCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
+    public ICommand CloseAllActiveGpuAppsCommand { get; }
+    public ICommand SafeGpuOptimizeCommand { get; }
+    public ICommand RefreshGpuVramCommand { get; }
+    public ICommand FindFileLockCommand { get; }
     public ICommand ToggleBoostCommand { get; }
     public ICommand TrimProcessCommand { get; }
     public ICommand KillProcessCommand { get; }
@@ -198,6 +210,10 @@ public class MainViewModel : ObservableObject, IDisposable
         ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
+        CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
+        SafeGpuOptimizeCommand = new RelayCommand(_ => CloseGpuTargets(VramConsumers.ToList(), "Safe GPU Optimize"));
+        RefreshGpuVramCommand = new RelayCommand(_ => RefreshGpuAndVramCollections());
+        FindFileLockCommand = new RelayCommand(_ => FindFileLockInteractive());
         ToggleBoostCommand = new RelayCommand(_ => ToggleBoostMode());
         TrimProcessCommand = new RelayCommand(p => TrimSingleProcess(p as ProcessMetric));
         KillProcessCommand = new RelayCommand(p => KillSingleProcess(p as ProcessMetric));
@@ -276,6 +292,8 @@ public class MainViewModel : ObservableObject, IDisposable
             UpdateTopRamConsumers(procs);
             if (ActiveTab == "Processes")
                 ApplyProcessFilter();
+            else if (ActiveTab == "GpuVram")
+                RefreshGpuAndVramCollections();
             CheckAutoOptimization(sys);
         }
         catch (Exception ex)
@@ -396,6 +414,86 @@ public class MainViewModel : ObservableObject, IDisposable
 
     public void RunApiSelfTest() => SelfTestOutput = DiagnosticsService.RunApiSelfTest();
     public void OpenLogFolder() => DiagnosticsService.OpenLogFolder();
+
+    public void RefreshGpuAndVramCollections()
+    {
+        var active = _allProcesses
+            .Where(p => p.GpuPercent > 0)
+            .OrderByDescending(p => p.GpuPercent)
+            .ThenByDescending(p => p.DedicatedVramMb)
+            .ToList();
+
+        ActiveGpuApps.Clear();
+        foreach (var item in active) ActiveGpuApps.Add(item);
+
+        var vram = _allProcesses
+            .Where(p => p.DedicatedVramMb > 0 || p.SharedVramMb > 0)
+            .OrderByDescending(p => p.DedicatedVramMb)
+            .ThenByDescending(p => p.SharedVramMb)
+            .ToList();
+
+        VramConsumers.Clear();
+        foreach (var item in vram) VramConsumers.Add(item);
+
+        GpuVramSummary = $"{System.UsedVramGb:F2} GB Dedicated VRAM  |  {ActiveGpuApps.Count} Active GPU";
+    }
+
+    private void CloseGpuTargets(List<ProcessMetric> targets, string mode)
+    {
+        var eligible = targets
+            .Where(p => !p.IsProtected && !p.IsExcluded)
+            .ToList();
+
+        if (eligible.Count == 0)
+        {
+            Log("GPU", $"[{mode}] No closable non-protected, non-excluded GPU/VRAM processes found.");
+            return;
+        }
+
+        double totalMb = eligible.Sum(p => p.DedicatedVramMb);
+        string preview = string.Join("\n", eligible.Take(12).Select(p => $"• {p.Name} (PID {p.Pid}) — {p.DedicatedVramMb:F1} MB VRAM, {p.GpuPercent:F1}% GPU"));
+        if (eligible.Count > 12)
+            preview += $"\n...and {eligible.Count - 12} more";
+
+        var confirm = global::System.Windows.MessageBox.Show(
+            $"Close {eligible.Count} non-critical process(es) to reclaim ~{totalMb:F1} MB Dedicated VRAM?\n\n{preview}",
+            mode,
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _ = Task.Run(() =>
+        {
+            var (_, _, details) = _optimizerService.CloseNonCriticalGpuApps(eligible, mode);
+            global::System.Windows.Application.Current.Dispatcher.Invoke(() =>
+            {
+                foreach (var line in details) Log("GPU", line);
+                RefreshGpuAndVramCollections();
+            });
+        });
+    }
+
+    private void FindFileLockInteractive()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select a locked file to inspect locking processes",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var locks = new FileLockService().FindLockingProcesses(dlg.FileName);
+        if (locks.Count == 0)
+        {
+            global::System.Windows.MessageBox.Show($"No active file locks found on:\n{dlg.FileName}", "Find File Lock", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        string msg = string.Join("\n", locks.Select(l => $"• {l.AppName} (PID {l.Pid}) [{(l.IsProtected ? "Protected" : "Closable")}]"));
+        Log("LOCK", $"Locks on {Path.GetFileName(dlg.FileName)}: {locks.Count} process(es).");
+        global::System.Windows.MessageBox.Show($"Locking processes for {Path.GetFileName(dlg.FileName)}:\n\n{msg}", "Find File Lock", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     public void RunPurgeStandby()
     {

@@ -20,16 +20,17 @@ public class TelemetryService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly ConcurrentDictionary<int, ProcessSample> _samples = new();
-    private readonly List<PerformanceCounter> _gpuCounters = new();
     private readonly object _pollLock = new();
-    private readonly object _gpuLock = new();
+    private IntPtr _pdhQuery;
+    private IntPtr _pdhGpuEngine;
+    private IntPtr _pdhProcDedicatedVram;
+    private IntPtr _pdhProcSharedVram;
+    private IntPtr _pdhAdapterDedicatedVram;
     private long _lastIdleTime;
     private long _lastKernelTime;
     private long _lastUserTime;
     private long _lastTotalNetBytes;
     private DateTime _lastNetSampleTime = DateTime.UtcNow;
-    private DateTime _lastGpuRefresh = DateTime.MinValue;
-    private int _gpuRefreshInFlight;
     private readonly int _processorCount = Environment.ProcessorCount;
     private bool _disposed;
 
@@ -38,60 +39,23 @@ public class TelemetryService : IDisposable
         _configService = configService;
         Win32Api.GetSystemTimes(out _lastIdleTime, out _lastKernelTime, out _lastUserTime);
         _lastTotalNetBytes = ReadTotalNetworkBytes();
-        ScheduleGpuCounterRefresh();
+        InitPdhQuery();
     }
 
-    private void ScheduleGpuCounterRefresh()
+    private void InitPdhQuery()
     {
-        if (_disposed || Interlocked.CompareExchange(ref _gpuRefreshInFlight, 1, 0) != 0)
-            return;
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                RefreshGpuCounters();
-            }
-            finally
-            {
-                _lastGpuRefresh = DateTime.UtcNow;
-                Interlocked.Exchange(ref _gpuRefreshInFlight, 0);
-            }
-        });
-    }
-
-    private void RefreshGpuCounters()
-    {
-        var nextCounters = new List<PerformanceCounter>();
         try
         {
-            if (PerformanceCounterCategory.Exists("GPU Engine"))
+            if (Win32Api.PdhOpenQuery(null, IntPtr.Zero, out _pdhQuery) == 0 && _pdhQuery != IntPtr.Zero)
             {
-                var category = new PerformanceCounterCategory("GPU Engine");
-                foreach (string instance in category.GetInstanceNames())
-                {
-                    if (_disposed) break;
-                    if (instance.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase) ||
-                        instance.Contains("engtype_Copy", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var counter = new PerformanceCounter("GPU Engine", "Utilization Percentage", instance, true);
-                        counter.NextValue();
-                        nextCounters.Add(counter);
-                    }
-                }
+                Win32Api.PdhAddEnglishCounterW(_pdhQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _pdhGpuEngine);
+                Win32Api.PdhAddEnglishCounterW(_pdhQuery, @"\GPU Process Memory(*)\Dedicated Usage", IntPtr.Zero, out _pdhProcDedicatedVram);
+                Win32Api.PdhAddEnglishCounterW(_pdhQuery, @"\GPU Process Memory(*)\Shared Usage", IntPtr.Zero, out _pdhProcSharedVram);
+                Win32Api.PdhAddEnglishCounterW(_pdhQuery, @"\GPU Adapter Memory(*)\Dedicated Usage", IntPtr.Zero, out _pdhAdapterDedicatedVram);
+                Win32Api.PdhCollectQueryData(_pdhQuery);
             }
         }
         catch { }
-
-        lock (_gpuLock)
-        {
-            foreach (var c in _gpuCounters) c.Dispose();
-            _gpuCounters.Clear();
-            if (!_disposed)
-                _gpuCounters.AddRange(nextCounters);
-            else
-                foreach (var c in nextCounters) c.Dispose();
-        }
     }
 
     public (SystemMetrics System, List<ProcessMetric> Processes) PollSnapshot()
@@ -99,9 +63,6 @@ public class TelemetryService : IDisposable
         lock (_pollLock)
         {
             if (_disposed) return (new SystemMetrics(), new List<ProcessMetric>());
-
-            if ((DateTime.UtcNow - _lastGpuRefresh).TotalSeconds >= 3)
-                ScheduleGpuCounterRefresh();
 
             var sys = new SystemMetrics();
             var memStatus = new Win32Api.MEMORYSTATUSEX();
@@ -129,7 +90,16 @@ public class TelemetryService : IDisposable
                 _lastUserTime = user;
             }
 
-            sys.GpuPercent = ReadTotalGpuUtilization();
+            CollectPdhGpuAndVram(
+                out double totalGpuPct,
+                out double totalDedicatedVramGb,
+                out var perPidGpu,
+                out var perPidDedicatedVramMb,
+                out var perPidSharedVramMb);
+
+            sys.GpuPercent = totalGpuPct;
+            sys.UsedVramGb = totalDedicatedVramGb;
+            var perPidTcpUdp = ReadPerPidTcpUdpCounts();
 
             var now = DateTime.UtcNow;
             long currentNetBytes = ReadTotalNetworkBytes();
@@ -221,7 +191,10 @@ public class TelemetryService : IDisposable
                         Name = name,
                         RamMb = ramMb,
                         CpuPercent = Math.Round(cpuPct, 1),
-                        GpuPercent = 0,
+                        GpuPercent = perPidGpu.TryGetValue(pid, out double gPct) ? Math.Round(Math.Clamp(gPct, 0, 100), 1) : 0,
+                        DedicatedVramMb = perPidDedicatedVramMb.TryGetValue(pid, out double dVram) ? Math.Round(dVram, 1) : 0,
+                        SharedVramMb = perPidSharedVramMb.TryGetValue(pid, out double sVram) ? Math.Round(sVram, 1) : 0,
+                        TcpUdpCount = perPidTcpUdp.TryGetValue(pid, out int sockCount) ? sockCount : 0,
                         DiskIoMbPerSec = Math.Round(diskMbSec, 2),
                         NetworkKbPerSec = Math.Round(netOtherKbSec, 1),
                         IsProtected = MemoryOptimizerService.IsProtectedProcess(name, pid, imagePath),
@@ -246,26 +219,160 @@ public class TelemetryService : IDisposable
         }
     }
 
-    private double ReadTotalGpuUtilization()
+    private void CollectPdhGpuAndVram(
+        out double totalGpuPct,
+        out double totalDedicatedVramGb,
+        out Dictionary<int, double> perPidGpu,
+        out Dictionary<int, double> perPidDedicatedVramMb,
+        out Dictionary<int, double> perPidSharedVramMb)
     {
-        lock (_gpuLock)
+        totalGpuPct = 0;
+        totalDedicatedVramGb = 0;
+        perPidGpu = new Dictionary<int, double>();
+        perPidDedicatedVramMb = new Dictionary<int, double>();
+        perPidSharedVramMb = new Dictionary<int, double>();
+
+        if (_pdhQuery == IntPtr.Zero) return;
+        if (Win32Api.PdhCollectQueryData(_pdhQuery) != 0) return;
+
+        double gpuSum = 0;
+        if (_pdhGpuEngine != IntPtr.Zero)
         {
-            if (_gpuCounters.Count == 0) return 0;
-            double sum = 0;
-            for (int i = _gpuCounters.Count - 1; i >= 0; i--)
+            foreach (var (name, val) in ReadPdhArray(_pdhGpuEngine))
             {
+                if (val <= 0) continue;
+                gpuSum += val;
+                if (TryParsePid(name, out int pid))
+                    perPidGpu[pid] = perPidGpu.TryGetValue(pid, out double cur) ? cur + val : val;
+            }
+        }
+        totalGpuPct = Math.Round(Math.Clamp(gpuSum, 0, 100), 1);
+
+        const double mbDiv = 1024.0 * 1024.0;
+        if (_pdhProcDedicatedVram != IntPtr.Zero)
+        {
+            foreach (var (name, val) in ReadPdhArray(_pdhProcDedicatedVram))
+            {
+                if (val <= 0 || !TryParsePid(name, out int pid)) continue;
+                double mb = val / mbDiv;
+                perPidDedicatedVramMb[pid] = perPidDedicatedVramMb.TryGetValue(pid, out double cur) ? cur + mb : mb;
+            }
+        }
+
+        if (_pdhProcSharedVram != IntPtr.Zero)
+        {
+            foreach (var (name, val) in ReadPdhArray(_pdhProcSharedVram))
+            {
+                if (val <= 0 || !TryParsePid(name, out int pid)) continue;
+                double mb = val / mbDiv;
+                perPidSharedVramMb[pid] = perPidSharedVramMb.TryGetValue(pid, out double cur) ? cur + mb : mb;
+            }
+        }
+
+        if (_pdhAdapterDedicatedVram != IntPtr.Zero)
+        {
+            double bytes = 0;
+            foreach (var (_, val) in ReadPdhArray(_pdhAdapterDedicatedVram))
+            {
+                if (val > 0) bytes += val;
+            }
+            totalDedicatedVramGb = Math.Round(bytes / (1024.0 * 1024.0 * 1024.0), 2);
+        }
+    }
+
+    private static List<(string Name, double Value)> ReadPdhArray(IntPtr hCounter)
+    {
+        var items = new List<(string, double)>();
+        uint bufSize = 0;
+        uint status = Win32Api.PdhGetFormattedCounterArrayW(hCounter, Win32Api.PDH_FMT_DOUBLE, ref bufSize, out uint count, IntPtr.Zero);
+        if (status != Win32Api.PDH_MORE_DATA || bufSize == 0) return items;
+
+        IntPtr buffer = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            status = Win32Api.PdhGetFormattedCounterArrayW(hCounter, Win32Api.PDH_FMT_DOUBLE, ref bufSize, out count, buffer);
+            if (status != 0) return items;
+
+            int stride = Marshal.SizeOf<Win32Api.PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>();
+            for (int i = 0; i < count; i++)
+            {
+                var item = Marshal.PtrToStructure<Win32Api.PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(IntPtr.Add(buffer, i * stride));
+                string? name = Marshal.PtrToStringUni(item.szName);
+                if (!string.IsNullOrEmpty(name) && item.FmtValue.CStatus == 0)
+                    items.Add((name, item.FmtValue.doubleValue));
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return items;
+    }
+
+    private static bool TryParsePid(string instanceName, out int pid)
+    {
+        pid = 0;
+        int idx = instanceName.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+        int start = idx + 4;
+        int end = instanceName.IndexOf('_', start);
+        if (end < 0) end = instanceName.Length;
+        return int.TryParse(instanceName.AsSpan(start, end - start), out pid);
+    }
+
+    private static Dictionary<int, int> ReadPerPidTcpUdpCounts()
+    {
+        var counts = new Dictionary<int, int>();
+        try
+        {
+            int size = 0;
+            Win32Api.GetExtendedTcpTable(IntPtr.Zero, ref size, false, Win32Api.AF_INET, Win32Api.TCP_TABLE_OWNER_PID_ALL, 0);
+            if (size > 0)
+            {
+                IntPtr buf = Marshal.AllocHGlobal(size);
                 try
                 {
-                    sum += _gpuCounters[i].NextValue();
+                    if (Win32Api.GetExtendedTcpTable(buf, ref size, false, Win32Api.AF_INET, Win32Api.TCP_TABLE_OWNER_PID_ALL, 0) == 0)
+                    {
+                        int num = Marshal.ReadInt32(buf);
+                        int rowSize = Marshal.SizeOf<Win32Api.MIB_TCPROW_OWNER_PID>();
+                        IntPtr ptr = IntPtr.Add(buf, 4);
+                        for (int i = 0; i < num; i++)
+                        {
+                            var row = Marshal.PtrToStructure<Win32Api.MIB_TCPROW_OWNER_PID>(IntPtr.Add(ptr, i * rowSize));
+                            int pid = (int)row.dwOwningPid;
+                            counts[pid] = counts.TryGetValue(pid, out int c) ? c + 1 : 1;
+                        }
+                    }
                 }
-                catch
-                {
-                    _gpuCounters[i].Dispose();
-                    _gpuCounters.RemoveAt(i);
-                }
+                finally { Marshal.FreeHGlobal(buf); }
             }
-            return Math.Round(Math.Clamp(sum, 0, 100), 1);
+
+            size = 0;
+            Win32Api.GetExtendedUdpTable(IntPtr.Zero, ref size, false, Win32Api.AF_INET, Win32Api.UDP_TABLE_OWNER_PID, 0);
+            if (size > 0)
+            {
+                IntPtr buf = Marshal.AllocHGlobal(size);
+                try
+                {
+                    if (Win32Api.GetExtendedUdpTable(buf, ref size, false, Win32Api.AF_INET, Win32Api.UDP_TABLE_OWNER_PID, 0) == 0)
+                    {
+                        int num = Marshal.ReadInt32(buf);
+                        int rowSize = Marshal.SizeOf<Win32Api.MIB_UDPROW_OWNER_PID>();
+                        IntPtr ptr = IntPtr.Add(buf, 4);
+                        for (int i = 0; i < num; i++)
+                        {
+                            var row = Marshal.PtrToStructure<Win32Api.MIB_UDPROW_OWNER_PID>(IntPtr.Add(ptr, i * rowSize));
+                            int pid = (int)row.dwOwningPid;
+                            counts[pid] = counts.TryGetValue(pid, out int c) ? c + 1 : 1;
+                        }
+                    }
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
         }
+        catch { }
+        return counts;
     }
 
     private static long ReadTotalNetworkBytes()
@@ -338,10 +445,10 @@ public class TelemetryService : IDisposable
         lock (_pollLock)
         {
             _disposed = true;
-            lock (_gpuLock)
+            if (_pdhQuery != IntPtr.Zero)
             {
-                foreach (var c in _gpuCounters) c.Dispose();
-                _gpuCounters.Clear();
+                Win32Api.PdhCloseQuery(_pdhQuery);
+                _pdhQuery = IntPtr.Zero;
             }
         }
     }
