@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+PackageIdentifier: mAFIABOY011.MemZero
+PackageVersion: 4.0.0
+PackageLocale: en-US
+Publisher: mAFIABOY011
+PublisherUrl: https://github.com/mAFIABOY011/MemZero
+PublisherSupportUrl: https://github.com/mAFIABOY011/MemZero/issues
+PackageName: MemZero
+PackageUrl: https://github.com/mAFIABOY011/MemZero
+License: MIT
+LicenseUrl: https://github.com/mAFIABOY011/MemZero/blob/master/LICENSE
+ShortDescription: Lightweight Windows 11/10 RAM, GPU/VRAM, Process, Storage, Startup & Debloat utility (.NET 8 WPF).
+Description: MemZero is a zero-NuGet .NET 8 WPF Windows system optimizer featuring 6-region NT memory cleaning, ISLC dual-guard standby management, single-syscall Process Explorer, DXGI 1.4 + NVML GPU/VRAM telemetry, direct NTFS $MFT scanning with Sunburst/Treemap visualization, 4-stage Czkawka duplicate hardlink deduplication, DISM WinSxS cleanup, 6-scope Autoruns-class Startup Sentinel, and reversible Windows 11 24H2/25H2 policy debloating.
+Moniker: memzero
+Tags:
+  - memory
+  - ram
+  - optimizer
+  - gpu
+  - vram
+  - storage
+  - startup
+  - debloat
+  - windows
+ReleaseNotesUrl: https://github.com/mAFIABOY011/MemZero/releases/tag/v4.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

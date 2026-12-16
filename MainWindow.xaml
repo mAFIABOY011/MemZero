@@ -369,7 +369,27 @@
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Margin="0,0,0,12">
-                    <TextBlock Text="GPU &amp; VRAM Manager" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="GPU &amp; VRAM Manager" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
+                        <StackPanel Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center"
+                                    Visibility="{Binding System.NvmlAvailable, Converter={StaticResource BoolToVis}}">
+                            <Border Background="{DynamicResource ContentElevatedBrush}" BorderBrush="{DynamicResource ContentHairlineBrush}" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="0,0,6,0">
+                                <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentOrangeBrush}" Typography.NumeralAlignment="Tabular">
+                                    <Run Text="{Binding System.GpuTempC}" /><Run Text="°C" />
+                                </TextBlock>
+                            </Border>
+                            <Border Background="{DynamicResource ContentElevatedBrush}" BorderBrush="{DynamicResource ContentHairlineBrush}" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="0,0,6,0">
+                                <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" Typography.NumeralAlignment="Tabular">
+                                    <Run Text="{Binding System.GpuPowerW, StringFormat={}{0:F1} W}" />
+                                </TextBlock>
+                            </Border>
+                            <Border Background="{DynamicResource ContentElevatedBrush}" BorderBrush="{DynamicResource ContentHairlineBrush}" BorderThickness="1" CornerRadius="8" Padding="8,2">
+                                <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentGreenBrush}" Typography.NumeralAlignment="Tabular">
+                                    <Run Text="{Binding System.GpuFanPercent}" /><Run Text="% Fan" />
+                                </TextBlock>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
                     <TextBlock FontSize="12" Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,2,0,8">
                         <Run Text="{Binding System.GpuAdapterName}" Foreground="{StaticResource TextPrimary}" FontWeight="SemiBold" />
                         <Run Text="  •  HW " /><Run Text="{Binding System.GpuHardwareDedicatedGb, StringFormat={}{0:F1} GB}" />

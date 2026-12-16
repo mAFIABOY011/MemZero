@@ -392,6 +392,32 @@ public partial class App : System.Windows.Application
                 !p.Contains("Extensions", StringComparison.OrdinalIgnoreCase));
             checks["Win11DebloatAndJunkHygiene"] = hasWin11Policies && dismSafeDefault && shaderOptInOk && browserSafe;
 
+            // Check 26: NvmlDriverFreeProbe
+            bool nvmlOk;
+            bool nvmlAvail = false;
+            int nvmlTemp = 0;
+            double nvmlPower = 0;
+            int nvmlFan = 0;
+            using (var nvml = new NvmlTelemetryService())
+            {
+                nvmlAvail = nvml.IsAvailable;
+                if (nvmlAvail)
+                {
+                    var (ok, tempC, powerW, fanPct) = nvml.SampleSensors();
+                    nvmlTemp = tempC;
+                    nvmlPower = powerW;
+                    nvmlFan = fanPct;
+                    nvmlOk = ok && tempC > 0 && powerW >= 0 && fanPct >= 0;
+                }
+                else
+                {
+                    var (ok, _, _, _) = nvml.SampleSensors();
+                    nvmlOk = !ok;
+                }
+            }
+            benchmark["nvml"] = new { available = nvmlAvail, tempC = nvmlTemp, powerW = nvmlPower, fanPercent = nvmlFan };
+            checks["NvmlDriverFreeProbe"] = nvmlOk;
+
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
             _viewModel.RunPurgeStandby();

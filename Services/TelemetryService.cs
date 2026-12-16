@@ -30,6 +30,7 @@ public class TelemetryService : IDisposable
     private IntPtr _processBuffer = Marshal.AllocHGlobal(512 * 1024);
     private int _processBufferSize = 512 * 1024;
     private List<GpuAdapterSnapshot>? _cachedDxgiAdapters;
+    private NvmlTelemetryService? _nvml;
     public Win32Api.SYSTEM_MEMORY_LIST_INFORMATION LatestMemoryListInfo { get; private set; }
     public long PageSizeBytes { get; private set; } = 4096;
     private long _lastIdleTime;
@@ -136,6 +137,19 @@ public class TelemetryService : IDisposable
                     sys.GpuAdapterName = primary.Name;
                     sys.GpuHardwareDedicatedGb = Math.Round(primary.DedicatedTotalBytes / (1024.0 * 1024.0 * 1024.0), 2);
                     sys.GpuWddmBudgetGb = Math.Round(primary.LocalBudgetBytes / (1024.0 * 1024.0 * 1024.0), 2);
+                }
+
+                _nvml ??= new NvmlTelemetryService();
+                if (_nvml.IsAvailable)
+                {
+                    var (ok, tempC, powerW, fanPct) = _nvml.SampleSensors();
+                    if (ok)
+                    {
+                        sys.NvmlAvailable = true;
+                        sys.GpuTempC = tempC;
+                        sys.GpuPowerW = powerW;
+                        sys.GpuFanPercent = fanPct;
+                    }
                 }
             }
 
@@ -722,6 +736,8 @@ public class TelemetryService : IDisposable
         lock (_pollLock)
         {
             _disposed = true;
+            _nvml?.Dispose();
+            _nvml = null;
             if (_pdhQuery != IntPtr.Zero)
             {
                 Win32Api.PdhCloseQuery(_pdhQuery);

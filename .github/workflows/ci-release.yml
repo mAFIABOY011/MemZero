@@ -1,0 +1,81 @@
+name: MemZero CI & Release
+
+on:
+  push:
+    branches: [ master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build-verify-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore MemZero.csproj
+
+      - name: Build Release (Zero Warnings)
+        run: dotnet build MemZero.csproj -c Release -warnaserror --no-restore
+
+      - name: Run headless --self-test verification gate
+        shell: pwsh
+        run: |
+          dotnet bin\Release\net8.0-windows\win-x64\MemZero.dll --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload self-test verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memzero-verify-report
+          path: .audit/verify_report.json
+
+      - name: Publish Dual Release Profiles & Checksums (Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          dotnet publish MemZero.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:EnableCompressionInSingleFile=false `
+            --no-restore -o ./release/installed
+
+          dotnet publish MemZero.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:EnableCompressionInSingleFile=false `
+            --no-restore -o ./release/portable
+
+          $portableExe = "release/MemZero-$tag-portable.exe"
+          Copy-Item "release/portable/MemZero.exe" $portableExe -Force
+
+          $installerZip = "release/MemZero-$tag-win-x64-installer.zip"
+          Compress-Archive -Path "release/installed","release/Install-MemZero.cmd","release/Install-MemZero.ps1","release/Uninstall-MemZero.cmd","release/Uninstall-MemZero.ps1" `
+            -DestinationPath $installerZip -Force
+
+          $hZip = (Get-FileHash $installerZip -Algorithm SHA256).Hash
+          $hPort = (Get-FileHash $portableExe -Algorithm SHA256).Hash
+          @("$hZip  MemZero-$tag-win-x64-installer.zip", "$hPort  MemZero-$tag-portable.exe") |
+            Set-Content -Path "release/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            "release/MemZero-$tag-win-x64-installer.zip" `
+            "release/MemZero-$tag-portable.exe" `
+            "release/SHA256SUMS.txt" `
+            --title "MemZero $tag" `
+            --generate-notes

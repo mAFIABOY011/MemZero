@@ -39,6 +39,10 @@ public class SystemMetrics : ObservableObject
     private string _gpuAdapterName = "Scanning DXGI...";
     private double _gpuWddmBudgetGb;
     private double _gpuHardwareDedicatedGb;
+    private bool _nvmlAvailable;
+    private int _gpuTempC;
+    private double _gpuPowerW;
+    private int _gpuFanPercent;
 
     public double TotalRamGb { get => _totalRamGb; set => SetProperty(ref _totalRamGb, value); }
     public double UsedRamGb { get => _usedRamGb; set => SetProperty(ref _usedRamGb, value); }
@@ -58,6 +62,10 @@ public class SystemMetrics : ObservableObject
     public string GpuAdapterName { get => _gpuAdapterName; set => SetProperty(ref _gpuAdapterName, value); }
     public double GpuWddmBudgetGb { get => _gpuWddmBudgetGb; set => SetProperty(ref _gpuWddmBudgetGb, value); }
     public double GpuHardwareDedicatedGb { get => _gpuHardwareDedicatedGb; set => SetProperty(ref _gpuHardwareDedicatedGb, value); }
+    public bool NvmlAvailable { get => _nvmlAvailable; set => SetProperty(ref _nvmlAvailable, value); }
+    public int GpuTempC { get => _gpuTempC; set => SetProperty(ref _gpuTempC, value); }
+    public double GpuPowerW { get => _gpuPowerW; set => SetProperty(ref _gpuPowerW, value); }
+    public int GpuFanPercent { get => _gpuFanPercent; set => SetProperty(ref _gpuFanPercent, value); }
 }
 
 public class ProcessMetric : ObservableObject
