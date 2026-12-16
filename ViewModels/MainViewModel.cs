@@ -319,7 +319,6 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand BrowseReferenceFolderCommand { get; }
     public ICommand DeduplicateHardlinkCommand { get; }
 
-    public ICommand ToggleProcessViewModeCommand { get; }
     public ICommand SetProcessViewModeCommand { get; }
     public ICommand ToggleEfficiencyModeCommand { get; }
     public ICommand CleanMemoryRegionsCommand { get; }
@@ -475,8 +474,6 @@ public class MainViewModel : ObservableObject, IDisposable
         CancelWinSxSCommand = new RelayCommand(_ => _winSxsCts?.Cancel());
         RestoreStartupCommand = new RelayCommand(p => RestoreStartupItem(p as StartupItem));
 
-        ToggleProcessViewModeCommand = new RelayCommand(_ =>
-            ProcessViewMode = ProcessViewMode == "Flat" ? "Grouped" : ProcessViewMode == "Grouped" ? "Tree" : "Flat");
         SetProcessViewModeCommand = new RelayCommand(p => ProcessViewMode = p?.ToString() ?? "Flat");
         ToggleEfficiencyModeCommand = new RelayCommand(p => ToggleInspectorEfficiencyMode(p is bool b ? b : true));
         CleanMemoryRegionsCommand = new RelayCommand(_ => RunCleanMemoryRegions());
@@ -555,8 +552,11 @@ public class MainViewModel : ObservableObject, IDisposable
         Log("MODE", isBasic ? "Switched to Basic (Zero-GPU) Mode." : "Switched to Liquid Glass Mode.");
     }
 
+    private bool _isMainHiddenInTray;
+
     public void SetTrayIdleSleep(bool hideToTray)
     {
+        _isMainHiddenInTray = hideToTray;
         bool shouldSleep = hideToTray && (_miniMonitor == null || !_miniMonitor.IsVisible);
         if (_isTrayIdleSleep == shouldSleep) return;
         _isTrayIdleSleep = shouldSleep;
@@ -842,6 +842,7 @@ public class MainViewModel : ObservableObject, IDisposable
         if (_miniMonitor == null)
         {
             _miniMonitor = new Views.MiniMonitorWindow(this);
+            _miniMonitor.IsVisibleChanged += (_, _) => SetTrayIdleSleep(_isMainHiddenInTray);
             _miniMonitor.Show();
         }
         else if (_miniMonitor.IsVisible)
