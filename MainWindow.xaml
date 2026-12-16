@@ -460,31 +460,44 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="1.3*" />
-                    <RowDefinition Height="12" />
+                    <RowDefinition Height="1.15*" />
+                    <RowDefinition Height="10" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <DockPanel Grid.Row="0" Margin="0,0,0,12">
+                <DockPanel Grid.Row="0" Margin="0,0,0,10">
                     <StackPanel>
-                        <TextBlock Text="Storage Analyzer" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Storage Analyzer" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
+                            <Border Background="{DynamicResource ContentElevatedBrush}" BorderBrush="{DynamicResource ContentHairlineBrush}" BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding StorageScanEngineBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" Typography.NumeralAlignment="Tabular" />
+                            </Border>
+                        </StackPanel>
                         <TextBlock Text="{Binding StorageStatusText}" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-                        <ComboBox ItemsSource="{Binding AvailableDrives}" SelectedItem="{Binding SelectedDrive}" Width="105" Margin="0,0,6,0"
+                        <ComboBox ItemsSource="{Binding AvailableDrives}" SelectedItem="{Binding SelectedDrive}" Width="90" Margin="0,0,6,0"
                                   Foreground="#0F172A" FontWeight="SemiBold" VerticalContentAlignment="Center" Padding="8,4" />
                         <Button Content="Scan" Style="{StaticResource ApplePrimaryPillButton}" Command="{Binding ScanStorageCommand}" Margin="0,0,6,0" />
                         <Button Content="Cancel" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding CancelStorageScanCommand}" Margin="0,0,6,0" />
                         <Button Content="Up" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding DrillUpStorageCommand}" Margin="0,0,6,0" />
+                        <Border Background="{DynamicResource ContentElevatedBrush}" BorderBrush="{DynamicResource ContentHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="2" Margin="0,0,6,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Treemap" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding SetStorageViewModeCommand}" CommandParameter="Treemap" Padding="10,4" Margin="0,0,2,0" />
+                                <Button Content="Sunburst" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding SetStorageViewModeCommand}" CommandParameter="Sunburst" Padding="10,4" />
+                            </StackPanel>
+                        </Border>
+                        <Button Content="Stage" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding StageStorageItemCommand}" Margin="0,0,6,0" />
                         <Button Content="Duplicates" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding FindDuplicatesCommand}" Margin="0,0,6,0" />
                         <Button Content="Empty Dirs" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding FindEmptyFoldersCommand}" Margin="0,0,6,0" />
-                        <Button Content="Export CSV" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding ExportStorageCsvCommand}" />
+                        <Button Content="CSV" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding ExportStorageCsvCommand}" />
                     </StackPanel>
                 </DockPanel>
 
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="300" />
+                        <ColumnDefinition Width="280" />
                         <ColumnDefinition Width="12" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
@@ -503,19 +516,98 @@
                     </Border>
 
                     <Border Grid.Column="2" Style="{StaticResource AppleContentCard}" Padding="10">
-                        <DataGrid ItemsSource="{Binding ExtensionStats}" Style="{StaticResource AppleDataGrid}">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="Extension" Binding="{Binding Extension}" Width="110" />
-                                <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="120" />
-                                <DataGridTextColumn Header="Files" Binding="{Binding FileCount, StringFormat={}{0:N0}}" Width="90" />
-                                <DataGridTextColumn Header="Total Size" Binding="{Binding FormattedSize}" Width="*" />
-                            </DataGrid.Columns>
-                        </DataGrid>
+                        <TabControl Background="Transparent" BorderThickness="0">
+                            <TabItem Header="Extensions">
+                                <DataGrid ItemsSource="{Binding ExtensionStats}" Style="{StaticResource AppleDataGrid}" Margin="0,6,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Extension" Binding="{Binding Extension}" Width="110" />
+                                        <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="120" />
+                                        <DataGridTextColumn Header="Files" Binding="{Binding FileCount, StringFormat={}{0:N0}}" Width="90" />
+                                        <DataGridTextColumn Header="Total Size" Binding="{Binding FormattedSize}" Width="*" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </TabItem>
+                            <TabItem Header="Largest 100">
+                                <DataGrid ItemsSource="{Binding LargestFiles}" Style="{StaticResource AppleDataGrid}" Margin="0,6,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="180" />
+                                        <DataGridTextColumn Header="Size" Binding="{Binding FormattedSize}" Width="90" />
+                                        <DataGridTextColumn Header="Path" Binding="{Binding FullPath}" Width="*" />
+                                        <DataGridTemplateColumn Header="" Width="68">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="Stage" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" FontSize="11"
+                                                            Command="{Binding DataContext.StageStorageItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}" />
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </TabItem>
+                            <TabItem Header="Duplicates">
+                                <DockPanel Margin="0,6,0,0">
+                                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                        <Button DockPanel.Dock="Right" Content="Ref Folder" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding BrowseReferenceFolderCommand}" Padding="10,3" Margin="6,0,0,0" />
+                                        <TextBox Text="{Binding ReferenceFolder, UpdateSourceTrigger=PropertyChanged}" ToolTip="Protected Reference Folder (never deleted or hardlink-replaced)" Padding="8,4" />
+                                    </DockPanel>
+                                    <DataGrid ItemsSource="{Binding DuplicateGroups}" Style="{StaticResource AppleDataGrid}">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Summary" Binding="{Binding Summary}" Width="*" />
+                                            <DataGridTextColumn Header="Wasted" Binding="{Binding FormattedWasted}" Width="85" />
+                                            <DataGridTemplateColumn Header="" Width="88">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <Button Content="Hardlink" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" FontSize="11"
+                                                                Command="{Binding DataContext.DeduplicateHardlinkCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                CommandParameter="{Binding}" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </DockPanel>
+                            </TabItem>
+                            <TabItem Header="Staged Queue">
+                                <DataGrid ItemsSource="{Binding StagedDeleteItems}" Style="{StaticResource AppleDataGrid}" Margin="0,6,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Item" Binding="{Binding Name}" Width="160" />
+                                        <DataGridTextColumn Header="Size" Binding="{Binding FormattedSize}" Width="85" />
+                                        <DataGridTextColumn Header="Path" Binding="{Binding FullPath}" Width="*" />
+                                        <DataGridTemplateColumn Header="" Width="76">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="Remove" Style="{StaticResource AppleSubtlePillButton}" Padding="8,2" FontSize="11"
+                                                            Command="{Binding DataContext.UnstageStorageItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}" />
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </TabItem>
+                        </TabControl>
                     </Border>
                 </Grid>
 
                 <Border Grid.Row="3" Style="{StaticResource AppleContentCard}" Padding="6">
-                    <controls:CushionTreemapControl x:Name="TreemapControl" RootNode="{Binding CurrentTreemapRoot}" SelectedNode="{Binding SelectedStorageNode}" Loaded="TreemapControl_Loaded" />
+                    <Grid>
+                        <controls:CushionTreemapControl x:Name="TreemapControl" RootNode="{Binding CurrentTreemapRoot}" SelectedNode="{Binding SelectedStorageNode}" Loaded="TreemapControl_Loaded"
+                                                        Visibility="{Binding IsTreemapView, Converter={StaticResource BoolToVis}}" />
+                        <controls:SunburstDiskControl x:Name="SunburstControl" RootNode="{Binding CurrentTreemapRoot}" SelectedNode="{Binding SelectedStorageNode}" Loaded="SunburstControl_Loaded"
+                                                      Visibility="{Binding IsSunburstView, Converter={StaticResource BoolToVis}}" />
+                    </Grid>
+                </Border>
+
+                <Border Grid.Row="4" Style="{StaticResource AppleContentCard}" Padding="10,6" Margin="0,8,0,0">
+                    <DockPanel>
+                        <TextBlock Text="{Binding StagedSummary}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                            <Button Content="Clear" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding ClearStagedCommand}" Padding="10,3" Margin="0,0,6,0" />
+                            <Button Content="Recycle Staged" Style="{StaticResource ApplePrimaryPillButton}" Command="{Binding RecycleStagedCommand}" Padding="12,4" Margin="0,0,6,0" />
+                            <Button Content="Delete Staged" Style="{StaticResource AppleDangerPillButton}" Command="{Binding DeleteStagedCommand}" Padding="12,4" />
+                        </StackPanel>
+                    </DockPanel>
                 </Border>
             </Grid>
         </DataTemplate>

@@ -202,12 +202,38 @@ public partial class MainWindow : Window
     {
         if (sender is CushionTreemapControl ctrl)
         {
-            ctrl.NodeDoubleClicked += node =>
-            {
-                if (node.IsDirectory)
-                    _viewModel.CurrentTreemapRoot = node;
-            };
+            ctrl.NodeDoubleClicked -= OnStorageNodeDrillDown;
+            ctrl.NodeDoubleClicked += OnStorageNodeDrillDown;
         }
+    }
+
+    private void SunburstControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is SunburstDiskControl ctrl)
+        {
+            ctrl.NodeDoubleClicked -= OnStorageNodeDrillDown;
+            ctrl.NodeDoubleClicked += OnStorageNodeDrillDown;
+            ctrl.CenterHubClicked -= OnSunburstCenterHubClicked;
+            ctrl.CenterHubClicked += OnSunburstCenterHubClicked;
+        }
+    }
+
+    private void OnStorageNodeDrillDown(object? sender, StorageNode node)
+    {
+        if (node.IsDirectory)
+            _viewModel.CurrentTreemapRoot = node;
+    }
+
+    private void OnStorageNodeDrillDown(StorageNode node)
+    {
+        if (node.IsDirectory)
+            _viewModel.CurrentTreemapRoot = node;
+    }
+
+    private void OnSunburstCenterHubClicked(object? sender, EventArgs e)
+    {
+        if (_viewModel.CurrentTreemapRoot?.Parent != null)
+            _viewModel.CurrentTreemapRoot = _viewModel.CurrentTreemapRoot.Parent;
     }
 
     private void StorageTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)

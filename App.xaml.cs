@@ -98,12 +98,35 @@ public partial class App : System.Windows.Application
             string[] tabs = ["Dashboard", "Processes", "GpuVram", "Storage", "Junk", "Startup", "Debloat", "Settings"];
             foreach (string tab in tabs)
             {
+                if (tab == "Storage" && _viewModel.CurrentTreemapRoot == null)
+                {
+                    var demoRoot = new StorageNode { Name = @"C:\DemoRoot", FullPath = @"C:\DemoRoot", IsDirectory = true, SizeBytes = 10_000_000, FileCount = 120, FolderCount = 5 };
+                    demoRoot.Children.Add(new StorageNode { Name = "Projects", FullPath = @"C:\DemoRoot\Projects", IsDirectory = true, SizeBytes = 4_200_000, PercentOfParent = 42, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "Games", FullPath = @"C:\DemoRoot\Games", IsDirectory = true, SizeBytes = 3_100_000, PercentOfParent = 31, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "Media", FullPath = @"C:\DemoRoot\Media", IsDirectory = true, SizeBytes = 1_700_000, PercentOfParent = 17, Parent = demoRoot });
+                    demoRoot.Children.Add(new StorageNode { Name = "archive.zip", FullPath = @"C:\DemoRoot\archive.zip", IsDirectory = false, SizeBytes = 1_000_000, PercentOfParent = 10, Parent = demoRoot });
+                    _viewModel.StorageRoots.Add(demoRoot);
+                    _viewModel.CurrentTreemapRoot = demoRoot;
+                    _viewModel.SelectedStorageNode = demoRoot;
+                }
+
                 _viewModel.ActiveTab = tab;
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 await Task.Delay(180);
                 CheckVisibleGeometry(_mainWindow, $"Glass:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_glass_{tab.ToLowerInvariant()}.png"));
+
+                if (tab == "Storage")
+                {
+                    _viewModel.StorageViewMode = "Sunburst";
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                    await Task.Delay(180);
+                    CheckVisibleGeometry(_mainWindow, "Glass:StorageSunburst", geometryIssues);
+                    CaptureVisual(_mainWindow, Path.Combine(auditDir, "screen_glass_sunburst.png"));
+                    _viewModel.StorageViewMode = "Treemap";
+                }
             }
             _viewModel.ToggleMiniMonitor();
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
@@ -325,6 +348,12 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
             _trayIcon = null;
 
+            // Check 23: NtfsMftHardenedCheck
+            checks["NtfsMftHardenedCheck"] = await RunNtfsMftSelfTestAsync();
+
+            // Check 24: CzkawkaHardlinkDedupCheck
+            checks["CzkawkaHardlinkDedupCheck"] = await RunCzkawkaHardlinkSelfTestAsync();
+
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
             _viewModel.RunPurgeStandby();
@@ -437,5 +466,159 @@ public partial class App : System.Windows.Application
     private void UpdateTrayIcon(int ramPercent, bool useLiveRamIcon)
     {
         _trayIcon?.UpdateRamIcon(ramPercent, useLiveRamIcon);
+    }
+
+    private static async Task<bool> RunNtfsMftSelfTestAsync()
+    {
+        var scanner = new NtfsMftScanner();
+
+        static byte[] BuildSyntheticMft(uint fileNameFlags, bool nonResidentData)
+        {
+            byte[] rec = new byte[1024];
+            BitConverter.TryWriteBytes(rec.AsSpan(0, 4), 0x454C4946u); // "FILE"
+            BitConverter.TryWriteBytes(rec.AsSpan(4, 2), (ushort)48);  // usaOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(6, 2), (ushort)3);   // usaCount
+            BitConverter.TryWriteBytes(rec.AsSpan(20, 2), (ushort)56); // firstAttrOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(22, 2), (ushort)1);  // in-use
+
+            BitConverter.TryWriteBytes(rec.AsSpan(48, 2), (ushort)0x1234);
+            BitConverter.TryWriteBytes(rec.AsSpan(50, 2), (ushort)0x55AA);
+            BitConverter.TryWriteBytes(rec.AsSpan(52, 2), (ushort)0xBEEF);
+            BitConverter.TryWriteBytes(rec.AsSpan(510, 2), (ushort)0x1234);
+            BitConverter.TryWriteBytes(rec.AsSpan(1022, 2), (ushort)0x1234);
+
+            // $FILE_NAME (0x30) at 56, len 112
+            BitConverter.TryWriteBytes(rec.AsSpan(56, 4), 0x30u);
+            BitConverter.TryWriteBytes(rec.AsSpan(60, 4), 112u);
+            BitConverter.TryWriteBytes(rec.AsSpan(72, 4), 82u);        // contentLen
+            BitConverter.TryWriteBytes(rec.AsSpan(76, 2), (ushort)24); // contentOffset
+            BitConverter.TryWriteBytes(rec.AsSpan(80, 8), 5UL);        // parentFrn = 5
+            BitConverter.TryWriteBytes(rec.AsSpan(80 + 56, 4), fileNameFlags);
+            rec[80 + 64] = 8; // "test.bin"
+            rec[80 + 65] = 1; // Win32
+            System.Text.Encoding.Unicode.GetBytes("test.bin", rec.AsSpan(80 + 66, 16));
+
+            // $DATA (0x80) at 168
+            BitConverter.TryWriteBytes(rec.AsSpan(168, 4), 0x80u);
+            if (!nonResidentData)
+            {
+                BitConverter.TryWriteBytes(rec.AsSpan(172, 4), 32u);
+                rec[176] = 0; // resident
+                BitConverter.TryWriteBytes(rec.AsSpan(184, 4), 1234u);
+                BitConverter.TryWriteBytes(rec.AsSpan(200, 4), 0xFFFFFFFFu);
+            }
+            else
+            {
+                BitConverter.TryWriteBytes(rec.AsSpan(172, 4), 64u);
+                rec[176] = 1; // non-resident
+                BitConverter.TryWriteBytes(rec.AsSpan(168 + 40, 8), 8192UL);
+                BitConverter.TryWriteBytes(rec.AsSpan(168 + 48, 8), 4096UL);
+                BitConverter.TryWriteBytes(rec.AsSpan(232, 4), 0xFFFFFFFFu);
+            }
+
+            return rec;
+        }
+
+        // (a) Valid USN fixup + $FILE_NAME + resident $DATA
+        byte[] validBuf = BuildSyntheticMft(0, false);
+        bool okValid = scanner.TryParseRecord(validBuf, 100, 512, out var e1, out _) &&
+                       e1.Name == "test.bin" &&
+                       e1.LogicalSize == 1234 &&
+                       BitConverter.ToUInt16(validBuf, 510) == 0x55AA;
+
+        // (b) FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS zeroes AllocatedSize
+        byte[] cloudBuf = BuildSyntheticMft(0x00400000u, true);
+        bool okCloud = scanner.TryParseRecord(cloudBuf, 101, 512, out var e2, out _) &&
+                       e2.AllocatedSize == 0 &&
+                       e2.LogicalSize == 4096;
+
+        // (c) Malformed records rejected cleanly without exceptions
+        byte[] badUsa = BuildSyntheticMft(0, false);
+        BitConverter.TryWriteBytes(badUsa.AsSpan(4, 2), (ushort)1020);
+        BitConverter.TryWriteBytes(badUsa.AsSpan(6, 2), (ushort)10);
+        bool rejUsa = !scanner.TryParseRecord(badUsa, 102, 512, out _, out _);
+
+        byte[] badAttr = BuildSyntheticMft(0, false);
+        BitConverter.TryWriteBytes(badAttr.AsSpan(60, 4), 0u); // zero-length attr
+        bool rejAttr = !scanner.TryParseRecord(badAttr, 103, 512, out _, out _);
+
+        bool rejTrunc = !scanner.TryParseRecord(new byte[200], 104, 512, out _, out _);
+
+        // Live read-only check: elevated -> FSCTL_GET_NTFS_VOLUME_DATA; non-elevated -> graceful Standard Walk fallback
+        bool liveOk;
+        bool isElevated = new System.Security.Principal.WindowsPrincipal(
+            System.Security.Principal.WindowsIdentity.GetCurrent())
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        if (isElevated)
+        {
+            liveOk = NtfsMftScanner.TryQueryNtfsVolumeGeometry(@"C:\", out var vol) &&
+                     vol.BytesPerSector > 0 && vol.BytesPerCluster > 0;
+        }
+        else
+        {
+            string probeDir = Path.Combine(Path.GetTempPath(), "MemZeroMftFallbackProbe");
+            Directory.CreateDirectory(probeDir);
+            try
+            {
+                var svc = new StorageAnalyzerService();
+                var res = await svc.ScanDirectoryAsync(probeDir, null, CancellationToken.None);
+                liveOk = res.Root != null && svc.LastScanEngine == "Standard Walk";
+            }
+            finally
+            {
+                try { Directory.Delete(probeDir, true); } catch { }
+            }
+        }
+
+        return okValid && okCloud && rejUsa && rejAttr && rejTrunc && liveOk;
+    }
+
+    private static async Task<bool> RunCzkawkaHardlinkSelfTestAsync()
+    {
+        string? baseRoot = DriveInfo.GetDrives()
+            .Where(d => d.IsReady && d.DriveType == DriveType.Fixed &&
+                        string.Equals(d.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(d.Name, Path.GetPathRoot(Environment.SystemDirectory), StringComparison.OrdinalIgnoreCase))
+            .Select(d => d.RootDirectory.FullName)
+            .FirstOrDefault() ?? Path.GetPathRoot(Environment.SystemDirectory);
+
+        string probeDir = Path.Combine(baseRoot!, $"MemZeroDedupProbe_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(probeDir);
+
+        try
+        {
+            byte[] dupBytes = new byte[1_048_704];
+            Array.Fill(dupBytes, (byte)0x3C);
+            byte[] otherBytes = new byte[1_048_704];
+            Array.Fill(otherBytes, (byte)0x7E);
+
+            string f1 = Path.Combine(probeDir, "dupA.bin");
+            string f2 = Path.Combine(probeDir, "dupB.bin");
+            string f3 = Path.Combine(probeDir, "other.bin");
+            File.WriteAllBytes(f1, dupBytes);
+            File.WriteAllBytes(f2, dupBytes);
+            File.WriteAllBytes(f3, otherBytes);
+
+            var svc = new StorageAnalyzerService();
+            var scan = await svc.ScanDirectoryAsync(probeDir, null, CancellationToken.None);
+            var dups = DuplicateDeduplicator.FindDuplicates(scan.Root, 1_048_576);
+            if (dups.Count != 1 || dups[0].FilePaths.Count != 2 || dups[0].RemovablePaths.Count != 1)
+                return false;
+
+            var (ok, _) = DuplicateDeduplicator.TryReplaceDuplicateWithHardLink(dups[0].KeeperPath, dups[0].RemovablePaths[0]);
+            if (!ok) return false;
+
+            bool id1 = DuplicateDeduplicator.TryGetFileIdentity(f1, out var info1);
+            bool id2 = DuplicateDeduplicator.TryGetFileIdentity(f2, out var info2);
+            if (!id1 || !id2 || info1.VolumeSerial != info2.VolumeSerial || info1.FileIndex != info2.FileIndex || info1.NumberOfLinks != 2)
+                return false;
+
+            var dupsAfter = DuplicateDeduplicator.FindDuplicates(scan.Root, 1_048_576);
+            return dupsAfter.Count == 0;
+        }
+        finally
+        {
+            try { Directory.Delete(probeDir, true); } catch { }
+        }
     }
 }

@@ -258,6 +258,42 @@ public class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<DuplicateFileGroup> DuplicateGroups { get; } = new();
     public ObservableCollection<StorageNode> EmptyFolders { get; } = new();
     public ObservableCollection<string> JunkPreviewFiles { get; } = new();
+    public ObservableCollection<StorageNode> StagedDeleteItems { get; } = new();
+
+    private string _storageViewMode = "Treemap";
+    public string StorageViewMode
+    {
+        get => _storageViewMode;
+        set
+        {
+            if (SetProperty(ref _storageViewMode, value))
+            {
+                OnPropertyChanged(nameof(IsTreemapView));
+                OnPropertyChanged(nameof(IsSunburstView));
+            }
+        }
+    }
+    public bool IsTreemapView => StorageViewMode == "Treemap";
+    public bool IsSunburstView => StorageViewMode == "Sunburst";
+
+    private string _storageScanEngineBadge = "Ready";
+    public string StorageScanEngineBadge { get => _storageScanEngineBadge; set => SetProperty(ref _storageScanEngineBadge, value); }
+
+    private string _referenceFolder = string.Empty;
+    public string ReferenceFolder { get => _referenceFolder; set => SetProperty(ref _referenceFolder, value); }
+
+    public string StagedSummary => StagedDeleteItems.Count == 0
+        ? "0 staged · 0 B"
+        : $"{StagedDeleteItems.Count} staged · {StorageNode.FormatBytes(StagedDeleteItems.Sum(n => n.SizeBytes))}";
+
+    public ICommand SetStorageViewModeCommand { get; }
+    public ICommand StageStorageItemCommand { get; }
+    public ICommand UnstageStorageItemCommand { get; }
+    public ICommand ClearStagedCommand { get; }
+    public ICommand RecycleStagedCommand { get; }
+    public ICommand DeleteStagedCommand { get; }
+    public ICommand BrowseReferenceFolderCommand { get; }
+    public ICommand DeduplicateHardlinkCommand { get; }
 
     public ICommand ToggleProcessViewModeCommand { get; }
     public ICommand SetProcessViewModeCommand { get; }
@@ -424,6 +460,14 @@ public class MainViewModel : ObservableObject, IDisposable
         FindDuplicatesCommand = new RelayCommand(_ => RunDuplicateScanAsync());
         FindEmptyFoldersCommand = new RelayCommand(_ => RunEmptyFolderScan());
         ExportStorageCsvCommand = new RelayCommand(_ => ExportStorageCsv());
+        SetStorageViewModeCommand = new RelayCommand(p => StorageViewMode = p?.ToString() ?? "Treemap");
+        StageStorageItemCommand = new RelayCommand(p => StageStorageItem(p as StorageNode ?? SelectedStorageNode));
+        UnstageStorageItemCommand = new RelayCommand(p => UnstageStorageItem(p as StorageNode));
+        ClearStagedCommand = new RelayCommand(_ => { StagedDeleteItems.Clear(); OnPropertyChanged(nameof(StagedSummary)); });
+        RecycleStagedCommand = new RelayCommand(_ => ExecuteStagedDeleteAsync(permanent: false));
+        DeleteStagedCommand = new RelayCommand(_ => ExecuteStagedDeleteAsync(permanent: true));
+        BrowseReferenceFolderCommand = new RelayCommand(_ => BrowseReferenceFolder());
+        DeduplicateHardlinkCommand = new RelayCommand(p => DeduplicateWithHardlinkAsync(p as DuplicateFileGroup));
         PreviewJunkCommand = new RelayCommand(_ => PreviewJunkFiles());
         CreateRestorePointCommand = new RelayCommand(_ => CreateRestorePointAsync());
         ApplyDebloatProfileCommand = new RelayCommand(p => ApplyDebloatProfile(p?.ToString() ?? "Balanced"));
@@ -1063,8 +1107,12 @@ public class MainViewModel : ObservableObject, IDisposable
             CurrentTreemapRoot = root;
             SelectedStorageNode = root;
             foreach (var ext in exts) ExtensionStats.Add(ext);
-            StorageScanStatus = $"Completed: {root.FileCount:N0} files in {root.FolderCount:N0} folders ({root.FormattedSize})";
-            Log("STORAGE", $"Scanned {SelectedDrive}: {root.FormattedSize} across {root.FileCount:N0} files.");
+            LargestFiles.Clear();
+            foreach (var lf in StorageAnalyzerService.GetTopLargestFiles(root, 100))
+                LargestFiles.Add(lf);
+            StorageScanEngineBadge = $"{_storageService.LastScanEngine} · {_storageService.LastScanElapsedMs:F0} ms";
+            StorageScanStatus = $"Completed ({_storageService.LastScanEngine}): {root.FileCount:N0} files in {root.FolderCount:N0} folders ({root.FormattedSize})";
+            Log("STORAGE", $"Scanned {SelectedDrive} via {_storageService.LastScanEngine} in {_storageService.LastScanElapsedMs:F0} ms: {root.FormattedSize} across {root.FileCount:N0} files.");
         }
         catch (OperationCanceledException)
         {
@@ -1329,12 +1377,130 @@ public class MainViewModel : ObservableObject, IDisposable
     {
         if (StorageRoots.Count == 0) { Log("STORAGE", "Run a Storage Scan first."); return; }
         var root = StorageRoots[0];
-        Log("STORAGE", "Scanning for duplicate files (>1 MB)...");
-        var dups = await Task.Run(() => StorageAnalyzerService.FindDuplicates(root));
+        string? refDir = string.IsNullOrWhiteSpace(ReferenceFolder) ? null : ReferenceFolder;
+        Log("STORAGE", "Scanning for duplicate files (>1 MB, 4-stage Czkawka pipeline)...");
+        var dups = await Task.Run(() => StorageAnalyzerService.FindDuplicates(root, 1_048_576, refDir));
         DuplicateGroups.Clear();
         foreach (var d in dups) DuplicateGroups.Add(d);
         Log("STORAGE", $"Found {dups.Count} duplicate file group(s).");
         SelfTrim();
+    }
+
+    public void StageStorageItem(StorageNode? node)
+    {
+        if (node == null || node.Parent == null) return;
+        if (StorageAnalyzerService.IsProtectedSystemPath(node.FullPath))
+        {
+            Log("WARN", $"Blocked staging protected system path: {node.FullPath}");
+            return;
+        }
+        if (!StagedDeleteItems.Contains(node))
+        {
+            StagedDeleteItems.Add(node);
+            OnPropertyChanged(nameof(StagedSummary));
+        }
+    }
+
+    public void UnstageStorageItem(StorageNode? node)
+    {
+        if (node == null) return;
+        if (StagedDeleteItems.Remove(node))
+            OnPropertyChanged(nameof(StagedSummary));
+    }
+
+    private async void ExecuteStagedDeleteAsync(bool permanent)
+    {
+        if (StagedDeleteItems.Count == 0) return;
+        var items = StagedDeleteItems.ToList();
+        long totalBytes = items.Sum(i => i.SizeBytes);
+        string title = permanent ? "Confirm Permanent Delete (Staged)" : "Confirm Recycle (Staged)";
+        string prompt = permanent
+            ? $"PERMANENTLY delete {items.Count} staged item(s) ({StorageNode.FormatBytes(totalBytes)})?\nThis cannot be undone."
+            : $"Move {items.Count} staged item(s) ({StorageNode.FormatBytes(totalBytes)}) to the Recycle Bin?";
+        var confirm = global::System.Windows.MessageBox.Show(prompt, title, MessageBoxButton.YesNo,
+            permanent ? MessageBoxImage.Warning : MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        int deletedCount = 0;
+        foreach (var node in items)
+        {
+            var (ok, msg) = await Task.Run(() => permanent
+                ? StorageAnalyzerService.PermanentDelete(node.FullPath)
+                : StorageAnalyzerService.SendToRecycleBin(node.FullPath));
+            Log("STORAGE", msg);
+            if (!ok) continue;
+
+            deletedCount++;
+            StagedDeleteItems.Remove(node);
+            ApplyInPlaceDeletion(node);
+        }
+
+        OnPropertyChanged(nameof(StagedSummary));
+        if (deletedCount > 0 && StorageRoots.Count > 0)
+        {
+            StorageAnalyzerService.RecomputePercentages(StorageRoots[0]);
+            var refreshRoot = CurrentTreemapRoot;
+            CurrentTreemapRoot = null;
+            CurrentTreemapRoot = refreshRoot ?? StorageRoots[0];
+        }
+    }
+
+    private void ApplyInPlaceDeletion(StorageNode node)
+    {
+        if (node.Parent == null) return;
+        node.Parent.Children.Remove(node);
+        long deltaBytes = node.SizeBytes;
+        long deltaFiles = node.FileCount;
+        long deltaFolders = node.IsDirectory ? node.FolderCount + 1 : 0;
+
+        var cur = node.Parent;
+        while (cur != null)
+        {
+            cur.SizeBytes = Math.Max(0, cur.SizeBytes - deltaBytes);
+            cur.FileCount = Math.Max(0, cur.FileCount - deltaFiles);
+            cur.FolderCount = Math.Max(0, cur.FolderCount - deltaFolders);
+            cur = cur.Parent;
+        }
+    }
+
+    private void BrowseReferenceFolder()
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Select Protected Reference Folder" };
+        if (dlg.ShowDialog() == true)
+            ReferenceFolder = dlg.FolderName;
+    }
+
+    private async void DeduplicateWithHardlinkAsync(DuplicateFileGroup? group)
+    {
+        if (group == null || group.RemovablePaths.Count == 0)
+        {
+            Log("STORAGE", "No non-reference duplicate paths available to hardlink.");
+            return;
+        }
+
+        string keeper = group.KeeperPath;
+        var targets = group.RemovablePaths.ToList();
+        var confirm = global::System.Windows.MessageBox.Show(
+            $"Replace {targets.Count} duplicate file(s) ({group.FormattedWasted} savings) with NTFS hardlinks to:\n{keeper}\n\n" +
+            "WARNING: Hardlinked paths share ONE underlying file on disk. Editing either path modifies both.",
+            "Confirm NTFS Hardlink Deduplication",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        int linked = 0;
+        foreach (var dup in targets)
+        {
+            var (ok, msg) = await Task.Run(() => DuplicateDeduplicator.TryReplaceDuplicateWithHardLink(keeper, dup));
+            Log("STORAGE", msg);
+            if (ok) linked++;
+        }
+
+        if (linked > 0)
+        {
+            DuplicateGroups.Remove(group);
+            Log("STORAGE", $"Hardlink deduplication complete: {linked} file(s) linked to {keeper}.");
+        }
     }
 
     private void RunEmptyFolderScan()
