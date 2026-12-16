@@ -1,0 +1,47 @@
+{
+  "timestamp": "2026-12-16T10:51:07.2477304Z",
+  "passed": true,
+  "checks": {
+    "ApiSelfTest": true,
+    "TelemetryAndRamComposition": true,
+    "LayoutGeometry": true,
+    "MiniMonitorWindow": true,
+    "ProcessLifecycle": true,
+    "WhitelistFailClosed": true,
+    "FileLockService": true,
+    "PdhGpuVram": true,
+    "StorageAndSafetyGuard": true,
+    "JunkStartupDebloatConfig": true,
+    "TrayIconNoGdiLeak": true,
+    "CrossConflictMatrix": true
+  },
+  "benchmark": {
+    "liquidGlass": {
+      "ramMb": 140.8,
+      "handles": 674,
+      "gdi": 50,
+      "vramMb": 20.8
+    },
+    "basicMode": {
+      "ramMb": 145,
+      "handles": 675,
+      "gdi": 50
+    },
+    "trayIdle": {
+      "ramMb": 144.9,
+      "handles": 675,
+      "gdi": 50
+    },
+    "post5Toggles": {
+      "ramMb": 135.5,
+      "handles": 678,
+      "gdi": 50
+    }
+  },
+  "geometryIssues": [],
+  "bindingErrors": [],
+  "exceptions": [],
+  "selfRamMb": 133.9,
+  "handleCount": 707,
+  "gdiCount": 56
+}

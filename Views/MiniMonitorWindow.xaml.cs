@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using MemZero.Native;
+using MemZero.ViewModels;
 
 namespace MemZero.Views;
 
@@ -14,10 +15,21 @@ public partial class MiniMonitorWindow : Window
         DataContext = dataContext;
         Left = SystemParameters.WorkArea.Right - Width - 18;
         Top = SystemParameters.WorkArea.Bottom - Height - 18;
-        Loaded += (_, _) => EnableAcrylicGlass();
+        Loaded += (_, _) =>
+        {
+            if (DataContext is MainViewModel vm)
+            {
+                ApplyRenderMode(vm.IsBasicMode);
+                vm.BasicModeChanged += isBasic => Dispatcher.Invoke(() => ApplyRenderMode(isBasic));
+            }
+            else
+            {
+                ApplyRenderMode(false);
+            }
+        };
     }
 
-    private void EnableAcrylicGlass()
+    public void ApplyRenderMode(bool isBasic)
     {
         try
         {
@@ -26,9 +38,9 @@ public partial class MiniMonitorWindow : Window
 
             var accent = new Win32Api.ACCENT_POLICY
             {
-                AccentState = Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                AccentState = isBasic ? Win32Api.AccentState.ACCENT_DISABLED : Win32Api.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
                 AccentFlags = 2,
-                GradientColor = 0xAA0C121E
+                GradientColor = isBasic ? 0u : 0xAA0C121E
             };
             int size = Marshal.SizeOf(accent);
             IntPtr ptr = Marshal.AllocHGlobal(size);

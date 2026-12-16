@@ -58,7 +58,23 @@ public class TelemetryService : IDisposable
         catch { }
     }
 
-    public (SystemMetrics System, List<ProcessMetric> Processes) PollSnapshot()
+    public SystemMetrics PollLightMemoryOnly()
+    {
+        var sys = new SystemMetrics();
+        var memStatus = new Win32Api.MEMORYSTATUSEX();
+        if (Win32Api.GlobalMemoryStatusEx(memStatus))
+        {
+            double totalGb = memStatus.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+            double availGb = memStatus.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+            sys.TotalRamGb = Math.Round(totalGb, 2);
+            sys.FreeRamGb = Math.Round(availGb, 2);
+            sys.UsedRamGb = Math.Round(totalGb - availGb, 2);
+            sys.RamPercent = memStatus.dwMemoryLoad;
+        }
+        return sys;
+    }
+
+    public (SystemMetrics System, List<ProcessMetric> Processes) PollSnapshot(bool includePdhGpu = true)
     {
         lock (_pollLock)
         {
@@ -90,12 +106,21 @@ public class TelemetryService : IDisposable
                 _lastUserTime = user;
             }
 
-            CollectPdhGpuAndVram(
-                out double totalGpuPct,
-                out double totalDedicatedVramGb,
-                out var perPidGpu,
-                out var perPidDedicatedVramMb,
-                out var perPidSharedVramMb);
+            double totalGpuPct = 0;
+            double totalDedicatedVramGb = 0;
+            var perPidGpu = new Dictionary<int, double>();
+            var perPidDedicatedVramMb = new Dictionary<int, double>();
+            var perPidSharedVramMb = new Dictionary<int, double>();
+
+            if (includePdhGpu)
+            {
+                CollectPdhGpuAndVram(
+                    out totalGpuPct,
+                    out totalDedicatedVramGb,
+                    out perPidGpu,
+                    out perPidDedicatedVramMb,
+                    out perPidSharedVramMb);
+            }
 
             sys.GpuPercent = totalGpuPct;
             sys.UsedVramGb = totalDedicatedVramGb;

@@ -167,6 +167,8 @@ public class AppConfig
     public int AutoOptimizeIntervalMinutes { get; set; } = 15;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool UseLiveRamTrayIcon { get; set; } = true;
+    public bool IsBasicMode { get; set; } = false;
+    public bool StartWithWindows { get; set; } = false;
 }
 
 public record RegistryBackupValue(int Kind, int? DwordValue, string? StringValue);

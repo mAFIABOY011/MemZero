@@ -14,14 +14,22 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
+        <Style x:Key="SparklineStyle" TargetType="Polyline">
+            <Setter Property="Visibility" Value="Visible" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsBasicMode}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="GlassDataGrid" TargetType="DataGrid">
-            <Setter Property="Background" Value="{StaticResource GlassContentBg}" />
+            <Setter Property="Background" Value="{DynamicResource GlassContentBg}" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="RowBackground" Value="#8A0E1626" />
             <Setter Property="AlternatingRowBackground" Value="#A8121C30" />
             <Setter Property="GridLinesVisibility" Value="Horizontal" />
             <Setter Property="HorizontalGridLinesBrush" Value="#24FFFFFF" />
-            <Setter Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="HeadersVisibility" Value="Column" />
             <Setter Property="CanUserSortColumns" Value="True" />
@@ -83,8 +91,8 @@
         </Grid>
 
         <!-- Base Obsidian Glass Tint + Diagonal Reflection Sheen -->
-        <Border Background="{StaticResource WindowGlassTint}" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1">
-            <Border Background="{StaticResource DiagonalGlassSheen}">
+        <Border Background="{DynamicResource WindowGlassTint}" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1">
+            <Border x:Name="DiagonalSheenLayer" Background="{StaticResource DiagonalGlassSheen}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="46" />
@@ -92,17 +100,17 @@
                     </Grid.RowDefinitions>
 
                     <!-- FLOATING LIQUID GLASS TITLEBAR -->
-                    <Border Grid.Row="0" Background="{StaticResource GlassChromeBg}" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1" Padding="14,0">
+                    <Border Grid.Row="0" Background="{DynamicResource GlassChromeBg}" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1" Padding="14,0">
                         <DockPanel LastChildFill="False">
                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
-                                <Border Width="22" Height="22" CornerRadius="6" Margin="0,0,10,0" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1" Background="{StaticResource AeroPrimaryFill}">
+                                <Border Width="22" Height="22" CornerRadius="6" Margin="0,0,10,0" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1" Background="{StaticResource AeroPrimaryFill}">
                                     <TextBlock Text="0" FontWeight="Bold" FontSize="13" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <TextBlock Text="MemZero" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
                                 <Border Background="#4038BDF8" BorderBrush="#807DD3FC" BorderThickness="1" CornerRadius="8" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="v3.0 AERO" FontSize="9.5" FontWeight="Bold" Foreground="#E0F2FE" />
                                 </Border>
-                                <Border Background="#580C121E" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1" CornerRadius="10" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
+                                <Border Background="#580C121E" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1" CornerRadius="10" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
                                     <TextBlock FontSize="11.5" Foreground="{StaticResource TextSecondary}">
                                         <Run Text="RAM " /><Run Text="{Binding System.UsedRamGb, StringFormat={}{0:F1}}" Foreground="{StaticResource AccentCyanBrush}" FontWeight="SemiBold" /><Run Text=" / " /><Run Text="{Binding System.TotalRamGb, StringFormat={}{0:F0} GB}" />
                                         <Run Text="  •  VRAM " /><Run Text="{Binding System.UsedVramGb, StringFormat={}{0:F2} GB}" Foreground="{StaticResource AccentEmeraldBrush}" FontWeight="SemiBold" />
@@ -111,6 +119,7 @@
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
+                                <Button Content="{Binding ModeBadgeText}" Style="{StaticResource AeroTitleButton}" Command="{Binding ToggleRenderModeCommand}" Width="116" FontSize="11" ToolTip="Switch between Liquid Glass and Basic (Zero-GPU) Mode" />
                                 <Button Content="Mini Pill" Style="{StaticResource AeroTitleButton}" Command="{Binding ToggleMiniMonitorCommand}" Width="66" FontSize="11" ToolTip="Toggle Mini Floating RAM Monitor" />
                                 <Button Content="—" Style="{StaticResource AeroTitleButton}" Click="Minimize_Click" ToolTip="Minimize" />
                                 <Button Content="□" Style="{StaticResource AeroTitleButton}" Click="Maximize_Click" ToolTip="Maximize / Restore" />
@@ -128,7 +137,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- DETACHED FLOATING LIQUID GLASS SIDEBAR DOCK -->
-                        <Border Grid.Column="0" Background="{StaticResource GlassChromeBg}" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1" CornerRadius="16" Padding="10,12">
+                        <Border Grid.Column="0" Background="{DynamicResource GlassChromeBg}" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1" CornerRadius="16" Padding="10,12">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Top">
                                     <Button Command="{Binding NavigateCommand}" CommandParameter="Dashboard">
@@ -204,7 +213,7 @@
                                     </Button>
                                 </StackPanel>
 
-                                <Border DockPanel.Dock="Bottom" VerticalAlignment="Bottom" Background="#480A0F1A" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1" CornerRadius="12" Padding="10">
+                                <Border DockPanel.Dock="Bottom" VerticalAlignment="Bottom" Background="#480A0F1A" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1" CornerRadius="12" Padding="10">
                                     <StackPanel>
                                         <TextBlock Text="SHORTCUTS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" Margin="0,0,0,4" />
                                         <TextBlock Text="Ctrl+Shift+M  Optimize" FontSize="11" Foreground="{StaticResource TextSecondary}" />
@@ -253,7 +262,7 @@
                                                 <Run Text="{Binding System.UsedRamGb, StringFormat={}{0:F1}}" /><Run Text=" / " /><Run Text="{Binding System.TotalRamGb, StringFormat={}{0:F0} GB}" />
                                             </TextBlock>
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentCyanBrush}" Text="{Binding System.RamPercent, StringFormat={}{0:F0}% Used}" />
-                                            <Polyline Points="{Binding RamSparkline}" Stroke="#38BDF8" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding RamSparkline}" Stroke="#38BDF8" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -261,7 +270,7 @@
                                             <TextBlock Text="CPU LOAD" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.CpuPercent, StringFormat={}{0:F1}%}" />
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentEmeraldBrush}" Text="All Logical Cores" />
-                                            <Polyline Points="{Binding CpuSparkline}" Stroke="#10B981" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding CpuSparkline}" Stroke="#10B981" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -269,7 +278,7 @@
                                             <TextBlock Text="GPU &amp; VRAM" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.GpuPercent, StringFormat={}{0:F1}%}" />
                                             <TextBlock FontSize="11.5" Foreground="{StaticResource AccentAmberBrush}" Text="{Binding System.UsedVramGb, StringFormat={}{0:F2} GB Dedicated}" />
-                                            <Polyline Points="{Binding GpuSparkline}" Stroke="#F59E0B" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding GpuSparkline}" Stroke="#F59E0B" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,8,0">
@@ -277,7 +286,7 @@
                                             <TextBlock Text="DISK I/O" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.DiskIoMbPerSec, StringFormat={}{0:F2} MB/s}" />
                                             <TextBlock FontSize="11.5" Foreground="#C084FC" Text="Process Total" />
-                                            <Polyline Points="{Binding DiskSparkline}" Stroke="#C084FC" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding DiskSparkline}" Stroke="#C084FC" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource GlassCardStyle}">
@@ -285,7 +294,7 @@
                                             <TextBlock Text="NETWORK" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                             <TextBlock FontSize="18.5" FontWeight="Bold" Margin="0,4,0,2" Text="{Binding System.NetworkKbPerSec, StringFormat={}{0:F1} KB/s}" />
                                             <TextBlock FontSize="11.5" Foreground="#F472B6" Text="Active NICs" />
-                                            <Polyline Points="{Binding NetSparkline}" Stroke="#F472B6" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
+                                            <Polyline Style="{StaticResource SparklineStyle}" Points="{Binding NetSparkline}" Stroke="#F472B6" StrokeThickness="1.8" Height="28" Stretch="Fill" Margin="0,6,0,0" />
                                         </StackPanel>
                                     </Border>
                                 </UniformGrid>
@@ -429,7 +438,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
 
-                                <Border Grid.Row="2" Background="{StaticResource GlassChromeBg}" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1,0,1,1" CornerRadius="0,0,10,10" Padding="12,6">
+                                <Border Grid.Row="2" Background="{DynamicResource GlassChromeBg}" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1,0,1,1" CornerRadius="0,0,10,10" Padding="12,6">
                                     <TextBlock Text="{Binding ProcessFooterSummary}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
                                 </Border>
                             </Grid>
@@ -733,9 +742,10 @@
                                         <CheckBox Style="{StaticResource AeroToggleSwitch}" Content="Trigger every X minutes" IsChecked="{Binding Config.AutoOptimizeByInterval}" Margin="0,0,0,8" />
                                         <TextBox Style="{StaticResource AeroTextBox}" Text="{Binding Config.AutoOptimizeIntervalMinutes}" Width="90" HorizontalAlignment="Left" Margin="54,0,0,12" />
                                         <CheckBox Style="{StaticResource AeroToggleSwitch}" Content="Minimize to System Tray on Close" IsChecked="{Binding Config.MinimizeToTrayOnClose}" Margin="0,4,0,8" />
-                                        <CheckBox Style="{StaticResource AeroToggleSwitch}" Content="Use Live RAM % System Tray Icon" IsChecked="{Binding Config.UseLiveRamTrayIcon}" Margin="0,0,0,14" />
+                                        <CheckBox Style="{StaticResource AeroToggleSwitch}" Content="Use Live RAM % System Tray Icon" IsChecked="{Binding Config.UseLiveRamTrayIcon}" Margin="0,0,0,8" />
+                                        <CheckBox Style="{StaticResource AeroToggleSwitch}" Content="Start with Windows (Elevated, No UAC Prompt)" IsChecked="{Binding Config.StartWithWindows}" Margin="0,0,0,14" />
 
-                                        <Border Background="#580A0F1A" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,14">
+                                        <Border Background="#580A0F1A" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,14">
                                             <StackPanel>
                                                 <TextBlock Text="DIAGNOSTICS &amp; SELF-TEST" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" Margin="0,0,0,4" />
                                                 <TextBlock Text="{Binding DiagnosticsSummary}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />

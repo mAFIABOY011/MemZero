@@ -145,6 +145,23 @@ public class MainViewModel : ObservableObject, IDisposable
 
     public ICommand NavigateCommand { get; }
     public event Action<int, bool>? TrayRamPercentChanged;
+    public event Action<bool>? BasicModeChanged;
+
+    private bool _isTrayIdleSleep;
+    private bool _isBasicMode;
+    public bool IsBasicMode
+    {
+        get => _isBasicMode;
+        set
+        {
+            if (SetProperty(ref _isBasicMode, value))
+            {
+                OnPropertyChanged(nameof(ModeBadgeText));
+                ApplyBasicModeState(value);
+            }
+        }
+    }
+    public string ModeBadgeText => IsBasicMode ? "Basic (Zero-GPU)" : "Liquid Glass";
 
     private string _processFooterSummary = "Processes: 0  |  Total Working Set: 0.0 MB";
     public string ProcessFooterSummary { get => _processFooterSummary; set => SetProperty(ref _processFooterSummary, value); }
@@ -163,6 +180,7 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand ResumeProcessCommand { get; }
     public ICommand RestartExplorerCommand { get; }
     public ICommand ToggleMiniMonitorCommand { get; }
+    public ICommand ToggleRenderModeCommand { get; }
     public ICommand RunApiSelfTestCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
     public ICommand CloseAllActiveGpuAppsCommand { get; }
@@ -190,9 +208,10 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand ScanJunkCommand { get; }
     public ICommand CleanJunkCommand { get; }
 
-    public MainViewModel()
+    public MainViewModel(ConfigService? configService = null)
     {
-        _configService = new ConfigService();
+        _configService = configService ?? new ConfigService();
+        _isBasicMode = _configService.Config.IsBasicMode;
         _telemetryService = new TelemetryService(_configService);
         _optimizerService = new MemoryOptimizerService(_configService);
         _startupService = new StartupSentinelService(_configService);
@@ -208,6 +227,7 @@ public class MainViewModel : ObservableObject, IDisposable
         ResumeProcessCommand = new RelayCommand(p => SetProcessSuspended(p as ProcessMetric, false));
         RestartExplorerCommand = new RelayCommand(_ => RestartExplorer());
         ToggleMiniMonitorCommand = new RelayCommand(_ => ToggleMiniMonitor());
+        ToggleRenderModeCommand = new RelayCommand(_ => IsBasicMode = !IsBasicMode);
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
         CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
@@ -230,6 +250,7 @@ public class MainViewModel : ObservableObject, IDisposable
             Config.FreeRamThresholdPercent = Math.Clamp(Config.FreeRamThresholdPercent, 5, 95);
             Config.AutoOptimizeIntervalMinutes = Math.Max(1, Config.AutoOptimizeIntervalMinutes);
             _configService.SaveConfig();
+            ApplyStartupTask(Config.StartWithWindows);
             Log("SETTINGS", "Configuration saved to %ProgramData%\\MemZero\\config.json.");
         });
 
@@ -267,9 +288,88 @@ public class MainViewModel : ObservableObject, IDisposable
         LoadStartupItems();
         LoadDebloatFeatures();
 
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_isBasicMode ? 3 : 1) };
         _pollTimer.Tick += async (_, _) => await PollTickAsync();
         _pollTimer.Start();
+    }
+
+    private void ApplyBasicModeState(bool isBasic)
+    {
+        Config.IsBasicMode = isBasic;
+        _configService.SaveConfig();
+
+        if (!_isTrayIdleSleep)
+            _pollTimer.Interval = TimeSpan.FromSeconds(isBasic ? 3 : 1);
+
+        if (isBasic)
+            SelfTrim();
+
+        BasicModeChanged?.Invoke(isBasic);
+        Log("MODE", isBasic ? "Switched to Basic (Zero-GPU) Mode." : "Switched to Liquid Glass Mode.");
+    }
+
+    public void SetTrayIdleSleep(bool hideToTray)
+    {
+        bool shouldSleep = hideToTray && (_miniMonitor == null || !_miniMonitor.IsVisible);
+        if (_isTrayIdleSleep == shouldSleep) return;
+        _isTrayIdleSleep = shouldSleep;
+
+        if (shouldSleep)
+        {
+            SelfTrim();
+            if (!Config.AutoOptimizeByThreshold && !Config.AutoOptimizeByInterval)
+            {
+                _pollTimer.Stop();
+            }
+            else
+            {
+                _pollTimer.Interval = TimeSpan.FromSeconds(5);
+                if (!_pollTimer.IsEnabled) _pollTimer.Start();
+            }
+        }
+        else
+        {
+            _pollTimer.Interval = TimeSpan.FromSeconds(IsBasicMode ? 3 : 1);
+            if (!_pollTimer.IsEnabled) _pollTimer.Start();
+            _ = PollTickAsync();
+        }
+    }
+
+    public static void SelfTrim()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, false);
+            using var proc = Process.GetCurrentProcess();
+            Native.Win32Api.EmptyWorkingSet(proc.Handle);
+        }
+        catch { }
+    }
+
+    private void ApplyStartupTask(bool enable)
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exePath)) return;
+
+            var psi = new ProcessStartInfo("schtasks.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                Arguments = enable
+                    ? $"/Create /TN \"MemZeroAutoStart\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F"
+                    : "/Delete /TN \"MemZeroAutoStart\" /F"
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(3000);
+        }
+        catch (Exception ex)
+        {
+            Log("WARN", $"Startup task update failed: {ex.Message}");
+        }
     }
 
     private async Task PollTickAsync()
@@ -277,16 +377,26 @@ public class MainViewModel : ObservableObject, IDisposable
         if (Interlocked.Exchange(ref _isPolling, 1) == 1) return;
         try
         {
+            if (_isTrayIdleSleep)
+            {
+                var lightSys = await Task.Run(() => _telemetryService.PollLightMemoryOnly());
+                System = lightSys;
+                TrayRamPercentChanged?.Invoke((int)Math.Round(lightSys.RamPercent), Config.UseLiveRamTrayIcon);
+                CheckAutoOptimization(lightSys);
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
-            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot());
+            bool includePdh = !IsBasicMode || ActiveTab == "GpuVram";
+            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot(includePdh));
             sw.Stop();
             System = sys;
             _allProcesses = procs;
 
             TrayRamPercentChanged?.Invoke((int)Math.Round(sys.RamPercent), Config.UseLiveRamTrayIcon);
 
-            var (selfMb, handles) = DiagnosticsService.GetSelfMetrics();
-            DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}";
+            var (selfMb, handles, gdi) = DiagnosticsService.GetSelfMetrics();
+            DiagnosticsSummary = $"Latency: {sw.ElapsedMilliseconds} ms  |  MemZero RAM: {selfMb:F1} MB  |  Handles: {handles}  |  GDI: {gdi}";
 
             UpdateSparklines(sys);
             UpdateTopRamConsumers(procs);

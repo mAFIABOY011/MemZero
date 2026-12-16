@@ -76,8 +76,8 @@
 
         <!-- Floating Glass Card Style -->
         <Style x:Key="GlassCardStyle" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource GlassCardBg}" />
-            <Setter Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+            <Setter Property="Background" Value="{DynamicResource GlassCardBg}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="14" />
             <Setter Property="Padding" Value="14" />
@@ -92,7 +92,7 @@
             <Setter Property="Padding" Value="14,7" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
             <Setter Property="Background" Value="{StaticResource AeroPrimaryFill}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -126,7 +126,7 @@
             <Setter Property="Padding" Value="11,5" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
             <Setter Property="Background" Value="{StaticResource AeroSubtleFill}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -224,7 +224,7 @@
                                         </LinearGradientBrush>
                                     </Setter.Value>
                                 </Setter>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
                                 <Setter TargetName="ActivePill" Property="Visibility" Value="Visible" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -246,7 +246,7 @@
                     <ControlTemplate TargetType="CheckBox">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border x:Name="Track" Width="44" Height="22" CornerRadius="11"
-                                    Background="#361E293B" BorderBrush="{StaticResource GlassSpecularRim}" BorderThickness="1"
+                                    Background="#361E293B" BorderBrush="{DynamicResource GlassSpecularRim}" BorderThickness="1"
                                     VerticalAlignment="Center">
                                 <Grid>
                                     <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="8"
@@ -281,7 +281,7 @@
             <Setter Property="Background" Value="#880B111E" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="CaretBrush" Value="{StaticResource AccentCyanBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource GlassSpecularRim}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularRim}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10,6" />
             <Setter Property="FontSize" Value="12.5" />

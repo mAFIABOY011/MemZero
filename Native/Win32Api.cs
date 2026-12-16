@@ -317,6 +317,7 @@ internal static class Win32Api
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
 
     public const int DWMWCP_ROUND = 2;
+    public const int DWMSBT_NONE = 1; // None (Basic Mode)
     public const int DWMSBT_MAINWINDOW = 2; // Mica
     public const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic
 
@@ -595,4 +596,10 @@ internal static class Win32Api
 
     [DllImport("pdh.dll")]
     public static extern uint PdhCloseQuery(IntPtr hQuery);
+
+    // --- GDI Resource Leak Diagnostics ---
+    public const uint GR_GDIOBJECTS = 0;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 }
