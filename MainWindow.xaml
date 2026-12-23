@@ -801,7 +801,7 @@
                             <DataTemplate>
                                 <Border Style="{StaticResource AppleContentCard}" Margin="0,0,0,10" Padding="14">
                                     <DockPanel>
-                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding IsDebloated}"
+                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding IsDebloated, Mode=OneWay}"
                                                   Command="{Binding DataContext.ToggleDebloatCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                   CommandParameter="{Binding}" Content="Disabled" VerticalAlignment="Center" />
                                         <StackPanel>
@@ -850,7 +850,8 @@
                                 <TextBlock Text="{Binding DiagnosticsSummary}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,0,0,8" />
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding OpenLogFolderCommand}" Content="Open Log Folder" Margin="0,0,8,0" />
-                                    <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RunApiSelfTestCommand}" Content="Run API Self-Test" />
+                                    <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RunApiSelfTestCommand}" Content="Run API Self-Test" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource ApplePrimaryPillButton}" Command="{Binding RunFunctionDebuggerCommand}" Content="Run Function Debugger" />
                                 </StackPanel>
                                 <TextBlock Text="{Binding SelfTestOutput}" FontSize="11" Foreground="{StaticResource TextPrimary}" FontFamily="{StaticResource AppMonoFont}" Margin="0,8,0,0" TextWrapping="Wrap" />
                             </StackPanel>

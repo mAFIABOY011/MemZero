@@ -47,7 +47,8 @@ public partial class App : System.Windows.Application
         _viewModel = new MainViewModel(configService);
         _mainWindow = new MainWindow(_viewModel);
 
-        if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(a, "--debug-all", StringComparison.OrdinalIgnoreCase)))
         {
             _mainWindow.Show();
             _ = RunSelfTestAsync(configService);
@@ -435,6 +436,9 @@ public partial class App : System.Windows.Application
             _viewModel.SetTrayIdleSleep(false);
             checks["BindingPathsAndTraySyncCheck"] = vmPropsOk && traySleepWithMainHidden;
 
+            // Check 28: Interactive Function-by-Function Debugger (verifies every button/toggle + system logs)
+            checks["FunctionDebuggerAllPassed"] = await _viewModel.RunFunctionDebuggerAsync();
+
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
             _viewModel.RunPurgeStandby();
@@ -482,6 +486,8 @@ public partial class App : System.Windows.Application
 
         PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingListener);
         _viewModel?.Dispose();
+        Environment.ExitCode = allPassed ? 0 : 1;
+        Environment.ExitCode = allPassed ? 0 : 1;
         Shutdown(allPassed ? 0 : 1);
     }
 
@@ -527,7 +533,7 @@ public partial class App : System.Windows.Application
         _trayIcon.OptimizeClicked += () => _viewModel?.RunQuickOptimize("System Tray");
         _trayIcon.PurgeStandbyClicked += () => _viewModel?.RunPurgeStandby();
         _trayIcon.ToggleMiniMonitorClicked += () => _viewModel?.ToggleMiniMonitor();
-        _trayIcon.ToggleBoostClicked += () => _viewModel?.ToggleBoostMode();
+        _trayIcon.ToggleBoostClicked += () => _ = _viewModel?.ToggleBoostModeAsync();
         _trayIcon.OpenDashboardClicked += ShowMainWindow;
         _trayIcon.ExitClicked += ExitApplication;
     }
