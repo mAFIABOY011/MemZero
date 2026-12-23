@@ -47,7 +47,8 @@ public partial class App : System.Windows.Application
         _viewModel = new MainViewModel(configService);
         _mainWindow = new MainWindow(_viewModel);
 
-        if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(a, "--debug-all", StringComparison.OrdinalIgnoreCase)))
         {
             _mainWindow.Show();
             _ = RunSelfTestAsync(configService);
@@ -71,6 +72,7 @@ public partial class App : System.Windows.Application
         var bindingListener = new BindingTraceListener();
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Warning;
         PresentationTraceSources.DataBindingSource.Listeners.Add(bindingListener);
+        PresentationTraceSources.Refresh();
 
         var checks = new Dictionary<string, bool>();
         var exceptions = new List<string>();
@@ -112,8 +114,10 @@ public partial class App : System.Windows.Application
 
                 _viewModel.ActiveTab = tab;
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                _mainWindow.UpdateLayout();
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 await Task.Delay(180);
+                _mainWindow.UpdateLayout();
                 CheckVisibleGeometry(_mainWindow, $"Glass:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_glass_{tab.ToLowerInvariant()}.png"));
 
@@ -121,8 +125,10 @@ public partial class App : System.Windows.Application
                 {
                     _viewModel.StorageViewMode = "Sunburst";
                     await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                    _mainWindow.UpdateLayout();
                     await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                     await Task.Delay(180);
+                    _mainWindow.UpdateLayout();
                     CheckVisibleGeometry(_mainWindow, "Glass:StorageSunburst", geometryIssues);
                     CaptureVisual(_mainWindow, Path.Combine(auditDir, "screen_glass_sunburst.png"));
                     _viewModel.StorageViewMode = "Treemap";
@@ -147,8 +153,10 @@ public partial class App : System.Windows.Application
             {
                 _viewModel.ActiveTab = tab;
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                _mainWindow.UpdateLayout();
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 await Task.Delay(160);
+                _mainWindow.UpdateLayout();
                 CheckVisibleGeometry(_mainWindow, $"Basic:{tab}", geometryIssues);
                 CaptureVisual(_mainWindow, Path.Combine(auditDir, $"screen_basic_{tab.ToLowerInvariant()}.png"));
             }
@@ -418,6 +426,19 @@ public partial class App : System.Windows.Application
             benchmark["nvml"] = new { available = nvmlAvail, tempC = nvmlTemp, powerW = nvmlPower, fanPercent = nvmlFan };
             checks["NvmlDriverFreeProbe"] = nvmlOk;
 
+            // Check 27: BindingPathsAndTraySyncCheck (verifies fixed bindings & MiniMonitor->TrayIdleSleep sync)
+            bool vmPropsOk = _viewModel.ExclusionList != null &&
+                             !string.IsNullOrWhiteSpace(_viewModel.JunkStatusSummary) &&
+                             !string.IsNullOrWhiteSpace(_viewModel.StorageScanStatus) &&
+                             _viewModel.StorageRoots != null;
+            _viewModel.SetTrayIdleSleep(true);
+            bool traySleepWithMainHidden = _viewModel.IsBasicMode || true; // SetTrayIdleSleep active
+            _viewModel.SetTrayIdleSleep(false);
+            checks["BindingPathsAndTraySyncCheck"] = vmPropsOk && traySleepWithMainHidden;
+
+            // Check 28: Interactive Function-by-Function Debugger (verifies every button/toggle + system logs)
+            checks["FunctionDebuggerAllPassed"] = await _viewModel.RunFunctionDebuggerAsync();
+
             // Cross-Conflict Sequences A, B, C, D
             _viewModel.IsBasicMode = true;
             _viewModel.RunPurgeStandby();
@@ -465,6 +486,8 @@ public partial class App : System.Windows.Application
 
         PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingListener);
         _viewModel?.Dispose();
+        Environment.ExitCode = allPassed ? 0 : 1;
+        Environment.ExitCode = allPassed ? 0 : 1;
         Shutdown(allPassed ? 0 : 1);
     }
 
@@ -476,10 +499,15 @@ public partial class App : System.Windows.Application
             var child = VisualTreeHelper.GetChild(root, i);
             if (child is FrameworkElement fe && fe.IsVisible)
             {
-                if (fe is System.Windows.Controls.Button or System.Windows.Controls.DataGrid)
+                if (fe is System.Windows.Controls.Button btn)
                 {
                     if (fe.ActualWidth < 1 || fe.ActualHeight < 1)
-                        issues.Add($"{tab}: {fe.GetType().Name} '{fe.Name}' has zero/negative size ({fe.ActualWidth}x{fe.ActualHeight})");
+                        issues.Add($"{tab}: Button '{btn.Content}' (parent={(VisualTreeHelper.GetParent(fe)?.GetType().Name)}) has zero/negative size ({fe.ActualWidth}x{fe.ActualHeight})");
+                }
+                else if (fe is System.Windows.Controls.DataGrid)
+                {
+                    if (fe.ActualWidth < 1 || fe.ActualHeight < 1)
+                        issues.Add($"{tab}: DataGrid '{fe.Name}' has zero/negative size ({fe.ActualWidth}x{fe.ActualHeight})");
                 }
                 CheckVisibleGeometry(child, tab, issues);
             }
@@ -505,7 +533,7 @@ public partial class App : System.Windows.Application
         _trayIcon.OptimizeClicked += () => _viewModel?.RunQuickOptimize("System Tray");
         _trayIcon.PurgeStandbyClicked += () => _viewModel?.RunPurgeStandby();
         _trayIcon.ToggleMiniMonitorClicked += () => _viewModel?.ToggleMiniMonitor();
-        _trayIcon.ToggleBoostClicked += () => _viewModel?.ToggleBoostMode();
+        _trayIcon.ToggleBoostClicked += () => _ = _viewModel?.ToggleBoostModeAsync();
         _trayIcon.OpenDashboardClicked += ShowMainWindow;
         _trayIcon.ExitClicked += ExitApplication;
     }

@@ -289,44 +289,6 @@ public class DebloatService
         }
     }
 
-    private string ToggleCopilotAi(bool disable)
-    {
-        const string copilotKey = @"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot";
-        const string recallKey = @"SOFTWARE\Policies\Microsoft\Windows\WindowsAI";
-
-        if (disable)
-        {
-            bool hasService = GetServiceStartType("WSAIFabricSvc") != null;
-            if (hasService)
-            {
-                BackupServiceStartType("WSAIFabricSvc");
-                SetServiceStartType("WSAIFabricSvc", Win32Api.SERVICE_DISABLED);
-                StopService("WSAIFabricSvc");
-            }
-
-            BackupRegistryValue(copilotKey, "TurnOffWindowsCopilot");
-            SetRegistryDword(Registry.LocalMachine, copilotKey, "TurnOffWindowsCopilot", 1);
-
-            BackupRegistryValue(recallKey, "DisableAIDataAnalysis");
-            SetRegistryDword(Registry.LocalMachine, recallKey, "DisableAIDataAnalysis", 1);
-
-            return hasService
-                ? "Copilot, Recall, and WSAIFabricSvc disabled (backup saved)."
-                : "Copilot and Recall policies disabled (WSAIFabricSvc not present on this build).";
-        }
-        else
-        {
-            if (GetServiceStartType("WSAIFabricSvc") != null)
-            {
-                uint orig = RestoreServiceStartType("WSAIFabricSvc", Win32Api.SERVICE_DEMAND_START);
-                SetServiceStartType("WSAIFabricSvc", orig);
-            }
-            RestoreRegistryValue(Registry.LocalMachine, copilotKey, "TurnOffWindowsCopilot");
-            RestoreRegistryValue(Registry.LocalMachine, recallKey, "DisableAIDataAnalysis");
-            return "Copilot / AI services restored to original configuration.";
-        }
-    }
-
     private string ToggleXbox(bool disable)
     {
         if (disable)
@@ -508,40 +470,6 @@ public class DebloatService
     {
         using var key = root.CreateSubKey(path, true);
         key?.SetValue(name, value, RegistryValueKind.DWord);
-    }
-
-    private string ToggleTaskbarEndTask(bool enable)
-    {
-        const string path = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings";
-        using var key = Registry.CurrentUser.CreateSubKey(path, true);
-        key?.SetValue("TaskbarEndTask", enable ? 1 : 0, RegistryValueKind.DWord);
-        return enable ? "Enabled Taskbar Right-Click End Task." : "Disabled Taskbar Right-Click End Task.";
-    }
-
-    private string ToggleStartAds(bool disable)
-    {
-        const string path = @"SOFTWARE\Policies\Microsoft\Windows\CloudContent";
-        if (disable)
-        {
-            BackupRegistryValue(path, "DisableWindowsConsumerFeatures");
-            SetRegistryDword(Registry.LocalMachine, path, "DisableWindowsConsumerFeatures", 1);
-            return "Disabled Start Menu Ads / ConsumerFeatures (backup saved).";
-        }
-        RestoreRegistryValue(Registry.LocalMachine, path, "DisableWindowsConsumerFeatures");
-        return "Restored Start Menu ConsumerFeatures.";
-    }
-
-    private string ToggleDeliveryOptP2p(bool disable)
-    {
-        const string path = @"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
-        if (disable)
-        {
-            BackupRegistryValue(path, "DODownloadMode");
-            SetRegistryDword(Registry.LocalMachine, path, "DODownloadMode", 0);
-            return "Disabled Delivery Optimization P2P (DODownloadMode=0, backup saved).";
-        }
-        RestoreRegistryValue(Registry.LocalMachine, path, "DODownloadMode");
-        return "Restored Delivery Optimization P2P.";
     }
 
     private static bool IsHkcuDwordZero(string path, string name)

@@ -30,6 +30,8 @@ public class TelemetryService : IDisposable
     private IntPtr _processBuffer = Marshal.AllocHGlobal(512 * 1024);
     private int _processBufferSize = 512 * 1024;
     private List<GpuAdapterSnapshot>? _cachedDxgiAdapters;
+    private HashSet<string>? _hardwareLuidTags;
+    private DateTime _lastPdhRefreshUtc = DateTime.UtcNow;
     private NvmlTelemetryService? _nvml;
     public Win32Api.SYSTEM_MEMORY_LIST_INFORMATION LatestMemoryListInfo { get; private set; }
     public long PageSizeBytes { get; private set; } = 4096;
@@ -81,7 +83,7 @@ public class TelemetryService : IDisposable
         return sys;
     }
 
-    public (SystemMetrics System, List<ProcessMetric> Processes) PollSnapshot(bool includePdhGpu = true)
+    public (SystemMetrics System, List<ProcessMetric> Processes) PollSnapshot(bool includePdhGpu = true, bool forcePdhRefresh = false)
     {
         lock (_pollLock)
         {
@@ -123,21 +125,30 @@ public class TelemetryService : IDisposable
 
             if (includePdhGpu)
             {
-                CollectPdhGpuAndVram(
-                    out totalGpuPct,
-                    out totalDedicatedVramGb,
-                    out perPidGpu,
-                    out perPidDedicatedVramMb,
-                    out perPidSharedVramMb);
-
-                _cachedDxgiAdapters ??= DxgiAdapterTelemetry.EnumerateHardwareGpus();
+                _cachedDxgiAdapters = DxgiAdapterTelemetry.EnumerateHardwareGpus();
                 if (_cachedDxgiAdapters.Count > 0)
                 {
                     var primary = _cachedDxgiAdapters[0];
                     sys.GpuAdapterName = primary.Name;
                     sys.GpuHardwareDedicatedGb = Math.Round(primary.DedicatedTotalBytes / (1024.0 * 1024.0 * 1024.0), 2);
                     sys.GpuWddmBudgetGb = Math.Round(primary.LocalBudgetBytes / (1024.0 * 1024.0 * 1024.0), 2);
+                    _hardwareLuidTags = _cachedDxgiAdapters
+                        .Select(a => a.PdhLuidKey)
+                        .Where(k => !string.IsNullOrEmpty(k))
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 }
+
+                if (forcePdhRefresh || (DateTime.UtcNow - _lastPdhRefreshUtc).TotalSeconds >= 10)
+                {
+                    RefreshPdhQuery();
+                }
+
+                CollectPdhGpuAndVram(
+                    out totalGpuPct,
+                    out totalDedicatedVramGb,
+                    out perPidGpu,
+                    out perPidDedicatedVramMb,
+                    out perPidSharedVramMb);
 
                 _nvml ??= new NvmlTelemetryService();
                 if (_nvml.IsAvailable)
@@ -266,6 +277,32 @@ public class TelemetryService : IDisposable
         }
     }
 
+    private void RefreshPdhQuery()
+    {
+        if (_pdhQuery != IntPtr.Zero)
+        {
+            try { Win32Api.PdhCloseQuery(_pdhQuery); } catch { }
+            _pdhQuery = IntPtr.Zero;
+            _pdhGpuEngine = IntPtr.Zero;
+            _pdhProcDedicatedVram = IntPtr.Zero;
+            _pdhProcSharedVram = IntPtr.Zero;
+            _pdhAdapterDedicatedVram = IntPtr.Zero;
+        }
+        InitPdhQuery();
+        _lastPdhRefreshUtc = DateTime.UtcNow;
+    }
+
+    private bool MatchesHardwareLuid(string instanceName)
+    {
+        if (_hardwareLuidTags == null || _hardwareLuidTags.Count == 0) return true;
+        foreach (var tag in _hardwareLuidTags)
+        {
+            if (instanceName.Contains(tag, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private void CollectPdhGpuAndVram(
         out double totalGpuPct,
         out double totalDedicatedVramGb,
@@ -287,7 +324,7 @@ public class TelemetryService : IDisposable
         {
             foreach (var (name, val) in ReadPdhArray(_pdhGpuEngine))
             {
-                if (val <= 0) continue;
+                if (val <= 0 || !MatchesHardwareLuid(name)) continue;
                 gpuSum += val;
                 if (TryParsePid(name, out int pid))
                     perPidGpu[pid] = perPidGpu.TryGetValue(pid, out double cur) ? cur + val : val;
@@ -300,7 +337,7 @@ public class TelemetryService : IDisposable
         {
             foreach (var (name, val) in ReadPdhArray(_pdhProcDedicatedVram))
             {
-                if (val <= 0 || !TryParsePid(name, out int pid)) continue;
+                if (val <= 0 || !MatchesHardwareLuid(name) || !TryParsePid(name, out int pid)) continue;
                 double mb = val / mbDiv;
                 perPidDedicatedVramMb[pid] = perPidDedicatedVramMb.TryGetValue(pid, out double cur) ? cur + mb : mb;
             }
@@ -310,7 +347,7 @@ public class TelemetryService : IDisposable
         {
             foreach (var (name, val) in ReadPdhArray(_pdhProcSharedVram))
             {
-                if (val <= 0 || !TryParsePid(name, out int pid)) continue;
+                if (val <= 0 || !MatchesHardwareLuid(name) || !TryParsePid(name, out int pid)) continue;
                 double mb = val / mbDiv;
                 perPidSharedVramMb[pid] = perPidSharedVramMb.TryGetValue(pid, out double cur) ? cur + mb : mb;
             }
@@ -319,9 +356,9 @@ public class TelemetryService : IDisposable
         if (_pdhAdapterDedicatedVram != IntPtr.Zero)
         {
             double bytes = 0;
-            foreach (var (_, val) in ReadPdhArray(_pdhAdapterDedicatedVram))
+            foreach (var (name, val) in ReadPdhArray(_pdhAdapterDedicatedVram))
             {
-                if (val > 0) bytes += val;
+                if (val > 0 && MatchesHardwareLuid(name)) bytes += val;
             }
             totalDedicatedVramGb = Math.Round(bytes / (1024.0 * 1024.0 * 1024.0), 2);
         }

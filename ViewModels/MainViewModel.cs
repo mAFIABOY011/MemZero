@@ -96,7 +96,11 @@ public class MainViewModel : ObservableObject, IDisposable
                     IsInspectorOpen = false;
 
                 if (value == "Processes") ApplyProcessFilter();
-                else if (value == "GpuVram") RefreshGpuAndVramCollections();
+                else if (value == "GpuVram")
+                {
+                    RefreshGpuAndVramCollections();
+                    _ = RefreshGpuVramAsync();
+                }
             }
         }
     }
@@ -319,7 +323,6 @@ public class MainViewModel : ObservableObject, IDisposable
     public ICommand BrowseReferenceFolderCommand { get; }
     public ICommand DeduplicateHardlinkCommand { get; }
 
-    public ICommand ToggleProcessViewModeCommand { get; }
     public ICommand SetProcessViewModeCommand { get; }
     public ICommand ToggleEfficiencyModeCommand { get; }
     public ICommand CleanMemoryRegionsCommand { get; }
@@ -373,6 +376,7 @@ public class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<CommandPaletteItem> FilteredPaletteCommands { get; } = new();
     private readonly List<CommandPaletteItem> _allPaletteCommands = new();
     public ICommand RunApiSelfTestCommand { get; }
+    public ICommand RunFunctionDebuggerCommand { get; }
     public ICommand OpenLogFolderCommand { get; }
     public ICommand CloseAllActiveGpuAppsCommand { get; }
     public ICommand SafeGpuOptimizeCommand { get; }
@@ -429,12 +433,13 @@ public class MainViewModel : ObservableObject, IDisposable
             }
         });
         RunApiSelfTestCommand = new RelayCommand(_ => RunApiSelfTest());
+        RunFunctionDebuggerCommand = new RelayCommand(_ => _ = RunFunctionDebuggerAsync());
         OpenLogFolderCommand = new RelayCommand(_ => OpenLogFolder());
         CloseAllActiveGpuAppsCommand = new RelayCommand(_ => CloseGpuTargets(ActiveGpuApps.ToList(), "Close Active GPU Apps"));
         SafeGpuOptimizeCommand = new RelayCommand(_ => CloseGpuTargets(VramConsumers.ToList(), "Safe GPU Optimize"));
-        RefreshGpuVramCommand = new RelayCommand(_ => RefreshGpuAndVramCollections());
+        RefreshGpuVramCommand = new RelayCommand(_ => _ = RefreshGpuVramAsync());
         FindFileLockCommand = new RelayCommand(_ => FindFileLockInteractive());
-        ToggleBoostCommand = new RelayCommand(_ => ToggleBoostMode());
+        ToggleBoostCommand = new RelayCommand(_ => _ = ToggleBoostModeAsync());
         TrimProcessCommand = new RelayCommand(p => TrimSingleProcess(p as ProcessMetric));
         KillProcessCommand = new RelayCommand(p => KillSingleProcess(p as ProcessMetric));
         ExcludeProcessCommand = new RelayCommand(p => ExcludeSingleProcess(p as ProcessMetric));
@@ -475,8 +480,6 @@ public class MainViewModel : ObservableObject, IDisposable
         CancelWinSxSCommand = new RelayCommand(_ => _winSxsCts?.Cancel());
         RestoreStartupCommand = new RelayCommand(p => RestoreStartupItem(p as StartupItem));
 
-        ToggleProcessViewModeCommand = new RelayCommand(_ =>
-            ProcessViewMode = ProcessViewMode == "Flat" ? "Grouped" : ProcessViewMode == "Grouped" ? "Tree" : "Flat");
         SetProcessViewModeCommand = new RelayCommand(p => ProcessViewMode = p?.ToString() ?? "Flat");
         ToggleEfficiencyModeCommand = new RelayCommand(p => ToggleInspectorEfficiencyMode(p is bool b ? b : true));
         CleanMemoryRegionsCommand = new RelayCommand(_ => RunCleanMemoryRegions());
@@ -555,8 +558,11 @@ public class MainViewModel : ObservableObject, IDisposable
         Log("MODE", isBasic ? "Switched to Basic (Zero-GPU) Mode." : "Switched to Liquid Glass Mode.");
     }
 
+    private bool _isMainHiddenInTray;
+
     public void SetTrayIdleSleep(bool hideToTray)
     {
+        _isMainHiddenInTray = hideToTray;
         bool shouldSleep = hideToTray && (_miniMonitor == null || !_miniMonitor.IsVisible);
         if (_isTrayIdleSleep == shouldSleep) return;
         _isTrayIdleSleep = shouldSleep;
@@ -842,6 +848,7 @@ public class MainViewModel : ObservableObject, IDisposable
         if (_miniMonitor == null)
         {
             _miniMonitor = new Views.MiniMonitorWindow(this);
+            _miniMonitor.IsVisibleChanged += (_, _) => SetTrayIdleSleep(_isMainHiddenInTray);
             _miniMonitor.Show();
         }
         else if (_miniMonitor.IsVisible)
@@ -855,7 +862,51 @@ public class MainViewModel : ObservableObject, IDisposable
     }
 
     public void RunApiSelfTest() => SelfTestOutput = DiagnosticsService.RunApiSelfTest();
+
+    public async Task<bool> RunFunctionDebuggerAsync()
+    {
+        SelfTestOutput = "Running step-by-step Function Debugger across all tabs...";
+        var dbg = new FunctionDebuggerService();
+        var (allPassed, results, summary) = await dbg.RunAllAsync(this, _configService);
+        var lines = new List<string> { summary };
+        foreach (var r in results)
+            lines.Add($"[{(r.Passed ? "PASS" : "FAIL")}] {r.Area}: {r.FunctionName} — {r.Observed}");
+        SelfTestOutput = string.Join(Environment.NewLine, lines);
+        return allPassed;
+    }
+
     public void OpenLogFolder() => DiagnosticsService.OpenLogFolder();
+
+    public async Task RefreshGpuVramAsync()
+    {
+        bool acquired = false;
+        for (int i = 0; i < 15; i++)
+        {
+            if (Interlocked.Exchange(ref _isPolling, 1) == 0) { acquired = true; break; }
+            await Task.Delay(100);
+        }
+        if (!acquired)
+        {
+            RefreshGpuAndVramCollections();
+            return;
+        }
+        try
+        {
+            var (sys, procs) = await Task.Run(() => _telemetryService.PollSnapshot(includePdhGpu: true, forcePdhRefresh: true));
+            System = sys;
+            _allProcesses = procs;
+            RefreshGpuAndVramCollections();
+            Log("GPU", $"Refreshed GPU & VRAM: {sys.GpuAdapterName} | {sys.UsedVramGb:F2} GB Dedicated | {ActiveGpuApps.Count} Active");
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", $"GPU refresh failed: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isPolling, 0);
+        }
+    }
 
     public void RefreshGpuAndVramCollections()
     {
@@ -992,7 +1043,9 @@ public class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async void RunQuickOptimize(string trigger)
+    public void RunQuickOptimize(string trigger) => _ = RunQuickOptimizeAsync(trigger);
+
+    public async Task RunQuickOptimizeAsync(string trigger)
     {
         if (Interlocked.Exchange(ref _isOptimizing, 1) == 1) return;
         try
@@ -1013,7 +1066,7 @@ public class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async void ToggleBoostMode()
+    public async Task ToggleBoostModeAsync()
     {
         if (Interlocked.Exchange(ref _isBoosting, 1) == 1) return;
         try
@@ -1670,6 +1723,18 @@ public class MainViewModel : ObservableObject, IDisposable
 
     public void Log(string category, string message)
     {
+        DiagnosticsService.LogInfo(category, message);
+        var app = global::System.Windows.Application.Current;
+        if (app?.Dispatcher != null && !app.Dispatcher.CheckAccess())
+        {
+            app.Dispatcher.BeginInvoke(() => AppendUiLog(category, message));
+            return;
+        }
+        AppendUiLog(category, message);
+    }
+
+    private void AppendUiLog(string category, string message)
+    {
         ActivityLogs.Insert(0, new ActivityLogEntry { Category = category, Message = message });
         while (ActivityLogs.Count > 200)
             ActivityLogs.RemoveAt(ActivityLogs.Count - 1);
@@ -1741,14 +1806,15 @@ public class MainViewModel : ObservableObject, IDisposable
             Log("WARN", reason);
     }
 
-    public void RunCleanMemoryRegions()
+    public void RunCleanMemoryRegions() => _ = RunCleanMemoryRegionsAsync();
+
+    public async Task RunCleanMemoryRegionsAsync()
     {
-        _ = Task.Run(() =>
+        await Task.Run(() =>
         {
             var res = _optimizerService.CleanMemoryRegions(Config.CleanMask);
             double freedMb = Math.Round(res.FreedBytes / (1024.0 * 1024.0), 1);
-            global::System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                Log("MEMORY", $"6-Region Clean ({res.StepsSucceeded} steps): Freed {freedMb:F1} MB, Combined {res.PagesCombined} pages."));
+            Log("MEMORY", $"6-Region Clean ({res.StepsSucceeded} steps): Freed {freedMb:F1} MB, Combined {res.PagesCombined} pages.");
         });
     }
 }

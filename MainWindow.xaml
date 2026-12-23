@@ -263,6 +263,25 @@
                     </Grid.ColumnDefinitions>
 
                     <DataGrid x:Name="ProcessGrid" Grid.Column="0" ItemsSource="{Binding FilteredProcesses}" SelectedItem="{Binding SelectedProcess, Mode=TwoWay}" Style="{StaticResource AppleDataGrid}">
+                        <DataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Trim Working Set" Command="{Binding PlacementTarget.DataContext.TrimProcessCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Suspend Process" Command="{Binding PlacementTarget.DataContext.SuspendProcessCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Resume Process" Command="{Binding PlacementTarget.DataContext.ResumeProcessCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Kill Process" Command="{Binding PlacementTarget.DataContext.KillProcessCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <Separator />
+                                <MenuItem Header="Open File Location" Command="{Binding PlacementTarget.DataContext.OpenProcessLocationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Add to Exclusions" Command="{Binding PlacementTarget.DataContext.ExcludeProcessCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Set Priority">
+                                    <MenuItem Header="Realtime" Tag="Realtime" Click="PriorityMenuItem_Click" />
+                                    <MenuItem Header="High" Tag="High" Click="PriorityMenuItem_Click" />
+                                    <MenuItem Header="Above Normal" Tag="AboveNormal" Click="PriorityMenuItem_Click" />
+                                    <MenuItem Header="Normal" Tag="Normal" Click="PriorityMenuItem_Click" />
+                                    <MenuItem Header="Below Normal" Tag="BelowNormal" Click="PriorityMenuItem_Click" />
+                                    <MenuItem Header="Idle" Tag="Idle" Click="PriorityMenuItem_Click" />
+                                </MenuItem>
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Process Name" Binding="{Binding TreeDisplayName}" Width="170" />
                             <DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="64" />
@@ -494,7 +513,7 @@
                                 <TextBlock Text="{Binding StorageScanEngineBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" Typography.NumeralAlignment="Tabular" />
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="{Binding StorageStatusText}" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                        <TextBlock Text="{Binding StorageScanStatus}" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                         <ComboBox ItemsSource="{Binding AvailableDrives}" SelectedItem="{Binding SelectedDrive}" Width="90" Margin="0,0,6,0"
@@ -522,13 +541,21 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Border Grid.Column="0" Style="{StaticResource AppleContentCard}" Padding="8">
-                        <TreeView ItemsSource="{Binding StorageTreeRoots}" Background="Transparent" BorderThickness="0"
-                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                        <TreeView x:Name="StorageTree" ItemsSource="{Binding StorageRoots}" Background="Transparent" BorderThickness="0"
+                                  VirtualizingPanel.IsVirtualizing="True"
                                   SelectedItemChanged="StorageTree_SelectedItemChanged">
+                            <TreeView.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Open in Explorer" Command="{Binding PlacementTarget.DataContext.OpenStorageItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Stage for Delete" Command="{Binding PlacementTarget.DataContext.StageStorageItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Send to Recycle Bin" Command="{Binding PlacementTarget.DataContext.RecycleStorageItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Permanent Delete" Command="{Binding PlacementTarget.DataContext.DeleteStorageItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                </ContextMenu>
+                            </TreeView.ContextMenu>
                             <TreeView.ItemTemplate>
                                 <HierarchicalDataTemplate ItemsSource="{Binding Children}">
                                     <TextBlock Foreground="{StaticResource TextPrimary}" FontSize="12" Typography.NumeralAlignment="Tabular">
-                                        <Run Text="{Binding Name}" /><Run Text="  (" Foreground="{StaticResource TextMuted}" /><Run Text="{Binding FormattedSize}" Foreground="{StaticResource AccentBlueBrush}" /><Run Text=")" Foreground="{StaticResource TextMuted}" />
+                                        <Run Text="{Binding Name, Mode=OneWay}" /><Run Text="  (" Foreground="{StaticResource TextMuted}" /><Run Text="{Binding FormattedSize, Mode=OneWay}" Foreground="{StaticResource AccentBlueBrush}" /><Run Text=")" Foreground="{StaticResource TextMuted}" />
                                     </TextBlock>
                                 </HierarchicalDataTemplate>
                             </TreeView.ItemTemplate>
@@ -642,7 +669,7 @@
                 <DockPanel Grid.Row="0" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="Deep Cache &amp; Junk Cleaner" FontFamily="{StaticResource AppDisplayFont}" FontSize="22" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding JunkStatusText}" FontSize="12" Foreground="{StaticResource AccentBlueBrush}" />
+                        <TextBlock Text="{Binding JunkStatusSummary}" FontSize="12" Foreground="{StaticResource AccentBlueBrush}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                         <Button Content="Dry-Run Preview" Style="{StaticResource AppleSubtlePillButton}" Command="{Binding PreviewJunkCommand}" Margin="0,0,8,0" />
@@ -774,7 +801,7 @@
                             <DataTemplate>
                                 <Border Style="{StaticResource AppleContentCard}" Margin="0,0,0,10" Padding="14">
                                     <DockPanel>
-                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding IsDebloated}"
+                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource AppleToggleSwitch}" IsChecked="{Binding IsDebloated, Mode=OneWay}"
                                                   Command="{Binding DataContext.ToggleDebloatCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                   CommandParameter="{Binding}" Content="Disabled" VerticalAlignment="Center" />
                                         <StackPanel>
@@ -823,7 +850,8 @@
                                 <TextBlock Text="{Binding DiagnosticsSummary}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,0,0,8" />
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding OpenLogFolderCommand}" Content="Open Log Folder" Margin="0,0,8,0" />
-                                    <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RunApiSelfTestCommand}" Content="Run API Self-Test" />
+                                    <Button Style="{StaticResource AppleSubtlePillButton}" Command="{Binding RunApiSelfTestCommand}" Content="Run API Self-Test" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource ApplePrimaryPillButton}" Command="{Binding RunFunctionDebuggerCommand}" Content="Run Function Debugger" />
                                 </StackPanel>
                                 <TextBlock Text="{Binding SelfTestOutput}" FontSize="11" Foreground="{StaticResource TextPrimary}" FontFamily="{StaticResource AppMonoFont}" Margin="0,8,0,0" TextWrapping="Wrap" />
                             </StackPanel>
@@ -840,7 +868,7 @@
                             <Button DockPanel.Dock="Right" Content="Add" Style="{StaticResource ApplePrimaryPillButton}" Command="{Binding AddExclusionCommand}" Margin="8,0,0,0" />
                             <TextBox Style="{StaticResource AppleTextBox}" Text="{Binding NewExclusionName, UpdateSourceTrigger=PropertyChanged}" />
                         </DockPanel>
-                        <ListBox ItemsSource="{Binding Exclusions}" Background="Transparent" BorderThickness="0"
+                        <ListBox ItemsSource="{Binding ExclusionList}" Background="Transparent" BorderThickness="0"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
