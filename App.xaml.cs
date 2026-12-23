@@ -487,7 +487,6 @@ public partial class App : System.Windows.Application
         PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingListener);
         _viewModel?.Dispose();
         Environment.ExitCode = allPassed ? 0 : 1;
-        Environment.ExitCode = allPassed ? 0 : 1;
         Shutdown(allPassed ? 0 : 1);
     }
 
